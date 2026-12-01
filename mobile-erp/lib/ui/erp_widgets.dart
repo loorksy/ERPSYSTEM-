@@ -766,6 +766,7 @@ Future<bool> confirmDialog(
   Color? iconColor,
   Color? iconBg,
   ErpButtonKind confirmKind = ErpButtonKind.indigo,
+  String cancelLabel = 'إلغاء',
 }) async {
   // `.dialog` of the mockup: title, text, then «إلغاء» and the action at
   // the end. ([icon], [iconColor] and [iconBg] are kept for the callers.)
@@ -806,7 +807,7 @@ Future<bool> confirmDialog(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         ErpButton(
-                          label: 'إلغاء',
+                          label: cancelLabel,
                           kind: ErpButtonKind.outline,
                           height: 40,
                           expand: false,

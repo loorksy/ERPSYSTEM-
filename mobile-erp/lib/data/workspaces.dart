@@ -1,6 +1,8 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../services/app_lock.dart';
+
 /// A workspace (owner's request, 2026-11-17): a separate set of cycles,
 /// audits, settings and columns — for example another company — in the
 /// same app, with the same Google account.
@@ -20,7 +22,7 @@ class Workspace {
 /// SQLite file, so workspaces never see each other's cycles, statuses,
 /// jobs or settings. The first workspace uses the app's original file, so
 /// nothing moves when the app is updated.
-class WorkspaceRegistry {
+class WorkspaceRegistry implements LockStore {
   WorkspaceRegistry._(this._db, this.directory, this._factory);
 
   final Database _db;
@@ -108,6 +110,26 @@ class WorkspaceRegistry {
     'key': 'appearance',
     'value': value,
   }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  /// An app-wide setting (not of one workspace), e.g. «قفل التطبيق».
+  @override
+  Future<String?> setting(String key) async {
+    final rows = await _db.query('kv', where: 'key = ?', whereArgs: [key]);
+    return rows.isEmpty ? null : rows.first['value'] as String?;
+  }
+
+  /// Saves an app-wide setting; null removes it.
+  @override
+  Future<void> setSetting(String key, String? value) async {
+    if (value == null) {
+      await _db.delete('kv', where: 'key = ?', whereArgs: [key]);
+      return;
+    }
+    await _db.insert('kv', {
+      'key': key,
+      'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
 
   Future<void> setActive(int id) => _db.insert('kv', {
     'key': 'active',

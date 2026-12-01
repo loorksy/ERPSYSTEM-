@@ -4,9 +4,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:local_auth/local_auth.dart';
 
 import 'accounting/books.dart';
 import 'accounting/cycle_posting.dart';
+import 'accounting/deferred.dart';
 import 'accounting/ledger.dart';
 import 'accounting/parties.dart';
 import 'accounting/reports.dart';
@@ -17,12 +19,14 @@ import 'data/workspaces.dart';
 import 'google/google_auth.dart';
 import 'google/sheets_client.dart';
 import 'services/adjustments_service.dart';
+import 'services/app_lock.dart';
 import 'services/user_sheet_tools.dart';
 import 'services/audit_job_runner.dart';
 import 'services/backup_service.dart';
 import 'services/cycle_service.dart';
 import 'services/cycle_sync_worker.dart';
 import 'services/payroll_service.dart';
+import 'services/report_center.dart';
 import 'services/search_service.dart';
 
 export 'data/workspaces.dart' show Workspace;
@@ -31,7 +35,8 @@ export 'data/workspaces.dart' show Workspace;
 /// account they share. Each workspace has its own [AppServices] over its
 /// own database; the open one is [active].
 class AppHost extends ChangeNotifier {
-  AppHost._(this.registry, this.auth, this.sheets);
+  AppHost._(this.registry, this.auth, this.sheets)
+    : lock = AppLock(registry, auth: LocalAuthentication());
 
   static Future<AppHost> open() async {
     final registry = await WorkspaceRegistry.open();
@@ -39,6 +44,7 @@ class AppHost extends ChangeNotifier {
     final host = AppHost._(registry, auth, GoogleSheetsApi(auth));
     host._workspaces = await registry.list();
     host._appearance = await registry.appearance();
+    await host.lock.load();
     host._active = await host._servicesFor(await registry.active());
     // Restoring the previous Google session must not block the app.
     auth.restore();
@@ -48,6 +54,9 @@ class AppHost extends ChangeNotifier {
   final WorkspaceRegistry registry;
   final GoogleAuth auth;
   final SheetsApi sheets;
+
+  /// «قفل التطبيق», for the whole app.
+  final AppLock lock;
 
   final Map<int, AppServices> _open = {};
   late AppServices _active;
@@ -189,6 +198,17 @@ class AppServices extends ChangeNotifier {
     parties = Parties(ledger, books);
     trading = Trading(ledger, books);
     cyclePosting = CyclePosting(ledger, db, parties);
+    deferred = Deferred(ledger, db, parties);
+    reportCenter = ReportCenter(
+      ledger: ledger,
+      books: books,
+      reports: reports,
+      parties: parties,
+      trading: trading,
+      deferred: deferred,
+      posting: cyclePosting,
+      db: db,
+    );
     backup = BackupService(db, auth);
     auth.changes.listen((_) => notifyListeners());
   }
@@ -225,6 +245,12 @@ class AppServices extends ChangeNotifier {
   late final Parties parties;
   late final Trading trading;
   late final CyclePosting cyclePosting;
+
+  /// «رصيد المؤجل» and the members' adjustments.
+  late final Deferred deferred;
+
+  /// «مركز التقارير» (PDF and Excel).
+  late final ReportCenter reportCenter;
 
   /// Backups of this workspace (file / Google Drive).
   late final BackupService backup;

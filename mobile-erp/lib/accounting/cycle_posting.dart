@@ -39,6 +39,26 @@ class CycleFigures {
   String get name => cycle.name.isEmpty ? 'دورة #${cycle.id}' : cycle.name;
 }
 
+/// A sub-agency sheet of a cycle's management spreadsheet: its members
+/// (column A, B and W) and the W total.
+class AgencySheet {
+  const AgencySheet(this.title, this.members);
+  final String title;
+  final List<AgencyMember> members;
+  int get total => members.fold(0, (n, m) => n + m.w);
+}
+
+class AgencyMember {
+  const AgencyMember(this.id, this.name, this.w, {this.cycleId, this.cycle});
+  final String id;
+  final String name;
+
+  /// Column W (cents).
+  final int w;
+  final int? cycleId;
+  final String? cycle;
+}
+
 /// The parts of a cycle that are posted (each once; posting again reverses
 /// the previous entry first, in the same transaction).
 abstract final class CyclePart {
@@ -234,12 +254,22 @@ class CyclePosting {
     );
   }
 
+  /// The company's percentage of a sub-agency for a cycle: the one it was
+  /// posted with, else the agency's own (the web ERP's
+  /// `sub_agency_cycle_settings`).
+  Future<int> cyclePercent(int cycleId, Party p) async {
+    final e = await posted(cycleId, CyclePart.share(p.account.id));
+    return (e?.meta['companyBp'] as num?)?.toInt() ?? p.percentBp;
+  }
+
   /// Each sub-agency's share of the cycle: its sheet's W total, of which
-  /// the company keeps the agency's percentage. The base comes out of
-  /// «إيرادات الإدارة (عمود W)».
+  /// the company keeps the agency's percentage ([percentByParty] for this
+  /// cycle, else the agency's own). The base comes out of «إيرادات الإدارة
+  /// (عمود W)».
   Future<List<JournalEntry>> postShares(
     int cycleId,
     Map<int, int> baseByParty, {
+    Map<int, int> percentByParty = const {},
     String? date,
   }) async {
     final f = await figures(cycleId);
@@ -249,7 +279,11 @@ class CyclePosting {
       if (e.value <= 0) continue;
       final p = await parties.ofAccount(e.key);
       if (p == null || p.kind != PartyKind.subAgency) continue;
-      final company = percentOf(e.value, p.percentBp);
+      final bp = percentByParty[e.key] ?? p.percentBp;
+      if (bp < 0 || bp > 10000) {
+        throw LedgerException('نسبة ${p.name} بين 0 و100');
+      }
+      final company = percentOf(e.value, bp);
       final agency = e.value - company;
       final sub = await ledger.byRole(Roles.revSubAgency);
       out.add(
@@ -264,7 +298,7 @@ class CyclePosting {
             meta: {
               'cycle': cycleId,
               'base': e.value,
-              'companyBp': p.percentBp,
+              'companyBp': bp,
               'company': company,
               'agency': agency,
             },
@@ -280,7 +314,7 @@ class CyclePosting {
                 JournalLine(
                   accountId: sub.id,
                   credit: company,
-                  memo: 'حصة الشركة ${formatPercent(p.percentBp)}٪',
+                  memo: 'حصة الشركة ${formatPercent(bp)}٪',
                 ),
             ],
           ),
@@ -294,6 +328,14 @@ class CyclePosting {
   /// management and agent sheets (one sheet per sub-agency, as the web
   /// ERP's agency sync).
   static Future<Map<String, int>> agencyTotals(
+    Cycle cycle,
+    SheetsApi sheets,
+  ) async => {
+    for (final a in await agencySheets(cycle, sheets)) a.title: a.total,
+  };
+
+  /// The sub-agency sheets with their members.
+  static Future<List<AgencySheet>> agencySheets(
     Cycle cycle,
     SheetsApi sheets,
   ) async {
@@ -312,19 +354,87 @@ class CyclePosting {
         skip.isEmpty
             ? titles.skip(1)
             : titles.where((t) => !skip.contains(t.trim()));
-    final out = <String, int>{};
+    final out = <AgencySheet>[];
     for (final t in agencySheets) {
       final rows = await sheets.valuesGet(
         id,
         "'${t.replaceAll("'", "''")}'!A:W",
       );
-      var sum = 0;
-      for (final row in rows) {
-        if (normalizeUserId(cellAt(row, 0)).isEmpty) continue;
-        sum += _cents(cellAt(row, 22));
+      final members = <AgencyMember>[];
+      // The web ERP's `isHeaderRow`: a first row without a number in A.
+      final start =
+          rows.isNotEmpty && isHeaderRowGeneric(rows.first, 0) ? 1 : 0;
+      for (final row in rows.skip(start)) {
+        final mid = normalizeUserId(cellAt(row, 0));
+        if (mid.isEmpty) continue;
+        members.add(
+          AgencyMember(
+            mid,
+            (cellAt(row, 1) ?? '').trim(),
+            _cents(cellAt(row, 22)),
+          ),
+        );
       }
-      out[t.trim()] = sum;
+      out.add(AgencySheet(t.trim(), members));
     }
     return out;
+  }
+
+  /// Saves the members of a sub-agency in a cycle (replacing them).
+  Future<void> saveAgencyMembers(
+    int cycleId,
+    int partyAccountId,
+    List<AgencyMember> members,
+  ) => ledger.db.transaction((txn) async {
+    await txn.delete(
+      'acc_agency_members',
+      where: 'cycle_id = ? AND party_account_id = ?',
+      whereArgs: [cycleId, partyAccountId],
+    );
+    final seen = <String>{};
+    for (final m in members) {
+      if (!seen.add(m.id)) {
+        // A member twice in the sheet: one row with both W.
+        await txn.rawUpdate(
+          'UPDATE acc_agency_members SET w = w + ? WHERE cycle_id = ? AND party_account_id = ? AND member_id = ?',
+          [m.w, cycleId, partyAccountId, m.id],
+        );
+        continue;
+      }
+      await txn.insert('acc_agency_members', {
+        'cycle_id': cycleId,
+        'party_account_id': partyAccountId,
+        'member_id': m.id,
+        'name': m.name,
+        'w': m.w,
+      });
+    }
+  });
+
+  /// The members of a sub-agency, newest cycle first (or of one cycle).
+  Future<List<AgencyMember>> agencyMembers(
+    int partyAccountId, {
+    int? cycleId,
+  }) async {
+    final rows = await ledger.db.rawQuery(
+      'SELECT m.*, c.name AS cycle_name FROM acc_agency_members m '
+      'LEFT JOIN financial_cycles c ON c.id = m.cycle_id '
+      'WHERE m.party_account_id = ?${cycleId == null ? '' : ' AND m.cycle_id = ?'} '
+      'ORDER BY m.cycle_id DESC, m.w DESC',
+      [partyAccountId, if (cycleId != null) cycleId],
+    );
+    return [
+      for (final r in rows)
+        AgencyMember(
+          r['member_id'] as String,
+          (r['name'] as String?) ?? '',
+          r['w'] as int,
+          cycleId: r['cycle_id'] as int,
+          cycle:
+              ((r['cycle_name'] as String?) ?? '').isEmpty
+                  ? 'دورة #${r['cycle_id']}'
+                  : r['cycle_name'] as String,
+        ),
+    ];
   }
 }

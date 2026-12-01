@@ -3,6 +3,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../../accounting/deferred.dart';
 import '../../accounting/money.dart';
 import '../../accounting/parties.dart';
 import '../../accounting/trading.dart';
@@ -12,6 +13,7 @@ import '../erp_widgets.dart';
 import '../help.dart';
 import '../ui_kit.dart';
 import 'books_kit.dart';
+import 'deferred_page.dart';
 import 'parties_pages.dart';
 
 const membersHelp = [
@@ -165,7 +167,14 @@ class MemberPage extends StatelessWidget {
           account == null
               ? <StockMove>[]
               : await s.trading.moves(partyAccountId: account.account.id);
-      return (hits: hits.hits, account: account, moves: moves);
+      return (
+        hits: hits.hits,
+        account: account,
+        moves: moves,
+        deferred: await s.deferred.lines(memberId: member.id),
+        debt: await s.deferred.memberDebt(member.id),
+        events: await s.deferred.events(member.id),
+      );
     },
     build: (context, data, reload) {
       final d =
@@ -174,8 +183,16 @@ class MemberPage extends StatelessWidget {
                 List<CycleSearchHit> hits,
                 Party? account,
                 List<StockMove> moves,
+                List<DeferredLine> deferred,
+                int debt,
+                List<MemberEvent> events,
               });
       final p = d.account;
+      final cycles = member.cycles > 0 ? member.cycles : d.hits.length;
+      final last =
+          member.lastCycle.isNotEmpty
+              ? member.lastCycle
+              : (d.hits.isEmpty ? '' : d.hits.first.cycleName);
       return [
         Container(
           padding: const EdgeInsets.all(20),
@@ -185,10 +202,8 @@ class MemberPage extends StatelessWidget {
             children: [
               Text('رقم المستخدم ${member.id}', style: Ds.secondary),
               const SizedBox(height: 4),
-              Text(
-                '${member.cycles} دورة · آخرها ${member.lastCycle}',
-                style: Ds.body,
-              ),
+              if (cycles > 0)
+                Text('$cycles دورة · آخرها $last', style: Ds.body),
               const SizedBox(height: 12),
               if (p == null)
                 ErpButton(
@@ -234,9 +249,18 @@ class MemberPage extends StatelessWidget {
           ),
         ],
         gap,
+        MemberDeferredSection(
+          memberId: member.id,
+          lines: d.deferred,
+          debt: d.debt,
+          events: d.events,
+        ),
+        gap,
         SectionLabel('سجل الدورات', trailing: Text('${d.hits.length}')),
         if (d.hits.isEmpty)
-          const Caption('لم يُعثر عليه في الدورات المحفوظة.')
+          const Caption(
+            'يظهر هنا سجله في الدورات المتزامنة مع Google (مع حالة التدقيق). دورات الملفات تظهر في دليل الأعضاء.',
+          )
         else
           GroupList(
             children: [

@@ -9,6 +9,19 @@ import 'package:lork_erp/accounting/trading.dart';
 import 'package:lork_erp/data/app_database.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+/// Removes what schema 9 added, to make an older database.
+Future<void> stripV9(AppDatabase db) async {
+  for (final t in [
+    'acc_funds',
+    'acc_deferred_lines',
+    'acc_agency_members',
+    'acc_member_events',
+  ]) {
+    await db.raw.execute('DROP TABLE $t');
+  }
+  await db.raw.execute('ALTER TABLE acc_lines DROP COLUMN fx_amount');
+}
+
 void main() {
   sqfliteFfiInit();
   final factory = databaseFactoryFfiNoIsolate;
@@ -48,6 +61,7 @@ void main() {
           whereArgs: [role],
         );
       }
+      await stripV9(db);
       await db.raw.execute('PRAGMA user_version = 6');
       await db.close();
 
@@ -109,6 +123,7 @@ void main() {
         where: 'id = ?',
         whereArgs: [payGroup.id],
       );
+      await stripV9(db);
       await db.raw.execute('PRAGMA user_version = 7');
       await db.close();
 
@@ -132,4 +147,31 @@ void main() {
       await dir.delete(recursive: true);
     },
   );
+
+  test('a 1.0.1 database (schema 8) upgrades to 9', () async {
+    final dir = await Directory.systemTemp.createTemp('upgrade9_test');
+    final path = '${dir.path}/b.db';
+    var db = await AppDatabase.open(path: path, factory: factory);
+    var ledger = Ledger(db.raw);
+    await ledger.ensureSeeded();
+    final main = (await ledger.byRole(Roles.mainFund)).id;
+    await Books(ledger).receipt(
+      fundId: main,
+      fromAccountId: (await ledger.byRole(Roles.capital)).id,
+      amount: 4200,
+      memo: 'قبل 1.1',
+    );
+    await stripV9(db);
+    await db.raw.execute('PRAGMA user_version = 8');
+    await db.close();
+    db = await AppDatabase.open(path: path, factory: factory);
+    ledger = Ledger(db.raw);
+    await ledger.ensureSeeded();
+    expect(await ledger.balanceOf(main), 4200);
+    expect((await ledger.entries()).single.lines.first.fxAmount, isNull);
+    expect(await ledger.foreignFunds(), isEmpty);
+    expect((await ledger.byRole(Roles.deferredSalaries)).code, '2201');
+    await db.close();
+    await dir.delete(recursive: true);
+  });
 }

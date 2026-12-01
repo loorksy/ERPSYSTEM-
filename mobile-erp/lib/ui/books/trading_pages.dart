@@ -13,21 +13,9 @@ import '../erp_theme.dart';
 import '../erp_widgets.dart';
 import '../help.dart';
 import '../ui_kit.dart';
+import 'accounts_page.dart';
 import 'books_kit.dart';
 import 'forms.dart';
-
-/// Picks a fund (null when cancelled).
-Future<Account?> pickFund(BuildContext context, {int? selectedId}) async {
-  final s = AppScope.read(context);
-  final ids = {for (final f in await s.books.funds()) f.account.id};
-  if (!context.mounted) return null;
-  return pickAccount(
-    context,
-    title: 'الصندوق',
-    selectedId: selectedId,
-    where: (a) => ids.contains(a.id),
-  );
-}
 
 /// Picks a party account, optionally of some kinds only.
 Future<Account?> pickPartyAccount(
@@ -242,7 +230,11 @@ class ShippingPage extends StatelessWidget {
                 subtitle: Text(
                   'الكمية ${formatQty(i.qty)} · متوسط ${formatCents(i.average)}',
                 ),
-                trailing: Money(i.value),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [Money(i.value), const RowChevron()],
+                ),
+                onTap: () => _showItemSheet(context, i),
               ),
           ],
         ),
@@ -263,10 +255,16 @@ class ShippingPage extends StatelessWidget {
               for (final m in d.moves)
                 ListRow(
                   title:
-                      '${m.isSale ? 'بيع' : 'شراء'} ${formatQty(m.qty.abs())} ${m.itemName}',
+                      m.isCount
+                          ? 'جرد: ${m.qty < 0 ? 'عجز' : 'فائض'} ${formatQty(m.qty.abs())} ${m.itemName}'
+                          : '${m.isSale ? 'بيع' : 'شراء'} ${formatQty(m.qty.abs())} ${m.itemName}',
                   titleColor: m.entry.reversed ? Tw.ink3 : null,
                   leading: IconChip(
-                    m.isSale ? Icons.sell_outlined : Icons.add_shopping_cart,
+                    m.isCount
+                        ? Icons.inventory_outlined
+                        : (m.isSale
+                            ? Icons.sell_outlined
+                            : Icons.add_shopping_cart),
                     color: m.entry.reversed ? Tw.ink3 : Tw.accentInk,
                     bg: m.entry.reversed ? Tw.surface2 : Tw.accentSoft,
                   ),
@@ -281,7 +279,7 @@ class ShippingPage extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   trailing: Money(
-                    m.amount,
+                    m.isCount ? m.cost : m.amount,
                     color: m.entry.reversed ? Tw.ink3 : null,
                   ),
                   onTap: () => showEntrySheet(context, m.entry.id),
@@ -291,6 +289,195 @@ class ShippingPage extends StatelessWidget {
       ];
     },
   );
+}
+
+/// A shipping item: its figures, «جرد» and its statement.
+Future<void> _showItemSheet(BuildContext context, StockItem i) =>
+    showAppSheet<void>(
+      context,
+      (ctx) => AppSheet(
+        title: i.name,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            FigsRow(
+              flat: true,
+              figs: [
+                (formatQty(i.qty), 'الكمية', null),
+                (formatCentsShort(i.average), 'متوسط التكلفة', null),
+                (formatCentsShort(i.value), 'القيمة', Tw.accentInk),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ChoiceTile(
+              icon: Icons.inventory_outlined,
+              label: 'جرد (تسوية الكمية الفعلية)',
+              onTap: () {
+                Navigator.pop(ctx);
+                showAppSheet<void>(context, (_) => _StockCountSheet(item: i));
+              },
+            ),
+            ChoiceTile(
+              icon: Icons.receipt_long_outlined,
+              label: 'كشف الصنف',
+              onTap: () {
+                Navigator.pop(ctx);
+                openPage(context, StatementPage(account: i.account));
+              },
+            ),
+            ChoiceTile(
+              icon: Icons.drive_file_rename_outline,
+              label: 'تغيير الاسم',
+              onTap: () async {
+                final name = await askName(ctx, 'اسم الصنف', initial: i.name);
+                if (name == null || !ctx.mounted) return;
+                final ok = await runPosting(
+                  ctx,
+                  (s) => s.ledger.renameAccount(i.account.id, name),
+                  done: 'تم',
+                );
+                if (ok && ctx.mounted) Navigator.pop(ctx);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+
+/// «جرد»: the counted quantity; the difference is a shortage (at average
+/// cost, an expense) or a surplus (at a unit cost, a revenue).
+class _StockCountSheet extends StatefulWidget {
+  const _StockCountSheet({required this.item});
+  final StockItem item;
+  @override
+  State<_StockCountSheet> createState() => _StockCountSheetState();
+}
+
+class _StockCountSheetState extends State<_StockCountSheet> {
+  final _qty = TextEditingController();
+  final _cost = TextEditingController();
+  final _memo = TextEditingController();
+  String _date = Ledger.today();
+  bool _busy = false;
+
+  StockItem get it => widget.item;
+
+  @override
+  void initState() {
+    super.initState();
+    _cost.text = formatCentsShort(it.average).replaceAll(',', '');
+  }
+
+  @override
+  void dispose() {
+    _qty.dispose();
+    _cost.dispose();
+    _memo.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final actual = parseQty(_qty.text);
+    if (actual == null || actual < 0) {
+      showToast(context, 'اكتب الكمية الفعلية', ToastType.warning);
+      return;
+    }
+    final cost = AmountField.cents(_cost);
+    setState(() => _busy = true);
+    final ok = await runPosting(
+      context,
+      (s) => s.trading.countStock(
+        it.id,
+        actual,
+        unitCost: cost,
+        memo: _memo.text,
+        date: _date,
+      ),
+      done: 'سُجّلت تسوية الجرد',
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final actual = parseQty(_qty.text);
+    final delta = actual == null ? null : actual - it.qty;
+    final cost = AmountField.cents(_cost) ?? it.average;
+    final value =
+        delta == null || delta == 0
+            ? 0
+            : delta < 0
+            ? (actual == 0
+                ? it.value
+                : (it.value * -delta / (it.qty == 0 ? 1 : it.qty)).round())
+            : (cost * delta / qtyScale).round();
+    return AppSheet(
+      title: 'جرد ${it.name}',
+      footer: ErpButton(
+        label: 'تسجيل التسوية',
+        icon: Icons.check,
+        loading: _busy,
+        onPressed: _save,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetLabel(
+            'الكمية الفعلية (في الدفاتر ${formatQty(it.qty)})',
+            first: true,
+          ),
+          ErpTextField(
+            controller: _qty,
+            hint: formatQty(it.qty),
+            ltr: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onChanged: (_) => setState(() {}),
+          ),
+          if (delta != null && delta > 0) ...[
+            const SheetLabel('تكلفة الوحدة للفائض'),
+            AmountField(controller: _cost, onChanged: (_) => setState(() {})),
+          ],
+          if (delta != null && delta != 0) ...[
+            const SizedBox(height: 10),
+            FigsRow(
+              flat: true,
+              figs: [
+                (
+                  formatQty(delta.abs()),
+                  delta < 0 ? 'عجز' : 'فائض',
+                  delta < 0 ? Tw.danger : Tw.accentInk,
+                ),
+                (
+                  formatCentsShort(value),
+                  delta < 0 ? 'خسارة (مصروف)' : 'ربح (إيراد)',
+                  null,
+                ),
+              ],
+            ),
+          ],
+          const SheetLabel('التفاصيل'),
+          FormRows(
+            children: [
+              FormRow(
+                'التاريخ',
+                DateValue(
+                  value: _date,
+                  onChanged: (v) => setState(() => _date = v),
+                ),
+              ),
+            ],
+          ),
+          const SheetLabel('البيان'),
+          MemoField(controller: _memo, hint: 'اختياري'),
+          const Caption(
+            'العجز يخرج من المخزون بمتوسط التكلفة إلى «عجز وتلف المخزون»، والفائض يدخل بتكلفة الوحدة إلى «فائض المخزون». الإلغاء بقيد عكسي من سجل العمليات.',
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _StockSheet extends StatefulWidget {

@@ -6,12 +6,18 @@ import 'package:flutter/material.dart';
 import '../../accounting/chart.dart';
 import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
+import '../../accounting/parties.dart';
 import '../../accounting/reports.dart';
+import '../../app_services.dart';
+import '../../data/app_database.dart';
+import '../../services/report_doc.dart';
+import '../../services/report_docs.dart';
 import '../erp_theme.dart';
 import '../help.dart';
 import '../ui_kit.dart';
 import 'accounts_page.dart';
 import 'books_kit.dart';
+import 'parties_pages.dart';
 
 /// A period for the reports: this month, last month, this year, all, or
 /// custom dates.
@@ -217,10 +223,10 @@ class _IncomeStatementPageState extends State<IncomeStatementPage> {
     help: incomeHelp,
     actions:
         (context, data) => [
-          PdfButton(
+          ExportButton(
             name: 'قائمة الدخل',
-            build:
-                (p, s) => p.incomeStatement(
+            doc:
+                (s) async => ReportDocs.incomeStatement(
                   s.workspace.name,
                   data as IncomeStatement,
                 ),
@@ -316,11 +322,13 @@ class _BalanceSheetPageState extends State<BalanceSheetPage> {
     help: balanceHelp,
     actions:
         (context, data) => [
-          PdfButton(
+          ExportButton(
             name: 'الميزانية العمومية',
-            build:
-                (p, s) =>
-                    p.balanceSheet(s.workspace.name, data as BalanceSheet),
+            doc:
+                (s) async => ReportDocs.balanceSheet(
+                  s.workspace.name,
+                  data as BalanceSheet,
+                ),
           ),
         ],
     load: (s) => s.reports.balanceSheet(date: _date),
@@ -432,10 +440,10 @@ class _TrialBalancePageState extends State<TrialBalancePage> {
     help: trialHelp,
     actions:
         (context, data) => [
-          PdfButton(
+          ExportButton(
             name: 'ميزان المراجعة',
-            build:
-                (p, s) => p.trialBalance(
+            doc:
+                (s) async => ReportDocs.trialBalance(
                   s.workspace.name,
                   data as TrialBalance,
                   _date,
@@ -729,6 +737,173 @@ class _ProfitSourcesPageState extends State<ProfitSourcesPage> {
                 ),
               ],
             ),
+          ),
+        ],
+      ];
+    },
+  );
+}
+
+// ---------------------------------------------------------- report center
+
+const reportCenterHelp = [
+  HelpItem(
+    '',
+    'تقارير الويب كلها من دفتر القيود: القوائم (المعتمدون، الصناديق، الوكالات، شركات التحويل…)، سجل الحركات، مصادر الربح، التقرير الشامل، المطابقة، وتقرير الدورة الموحّد.',
+  ),
+  HelpItem(
+    '',
+    'كل تقرير يُحفظ ملف PDF للطباعة والمشاركة أو ملف Excel للتعديل والجمع. القوائم المالية (الدخل، الميزانية، الميزان) وكشوف الحسابات لها زر «تصدير» في أعلى صفحتها.',
+  ),
+];
+
+/// «مركز التقارير»: the report suite, each as PDF or Excel.
+class ReportsCenterPage extends StatefulWidget {
+  const ReportsCenterPage({super.key});
+  @override
+  State<ReportsCenterPage> createState() => _ReportsCenterPageState();
+}
+
+class _ReportsCenterPageState extends State<ReportsCenterPage> {
+  int _preset = 3;
+  Period _period = Period.preset(3);
+
+  Widget _row(
+    BuildContext context,
+    IconData icon,
+    String title,
+    String? subtitle,
+    Future<ReportDoc> Function(AppServices s) doc,
+  ) => ListRow(
+    title: title,
+    leading: IconChip(icon, color: Tw.accentInk, bg: Tw.accentSoft),
+    subtitle: subtitle == null ? null : Text(subtitle),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: 'PDF',
+          icon: Icon(Icons.picture_as_pdf_outlined, color: Tw.ink2),
+          onPressed: () => exportReport(context, title, doc),
+        ),
+        IconButton(
+          tooltip: 'Excel',
+          icon: Icon(Icons.grid_on_outlined, color: Tw.ink2),
+          onPressed: () => exportReport(context, title, doc, excel: true),
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => BooksPage(
+    title: 'مركز التقارير',
+    help: reportCenterHelp,
+    load: (s) => s.db.listCycles(),
+    build: (context, data, reload) {
+      final cycles = data as List<Cycle>;
+      String w(AppServices s) => s.workspace.name;
+      return [
+        const SectionLabel('القوائم'),
+        GroupList(
+          children: [
+            for (final k in [
+              PartyKind.accreditation,
+              PartyKind.transferCompany,
+              PartyKind.subAgency,
+              PartyKind.carrier,
+              PartyKind.member,
+              PartyKind.customer,
+              PartyKind.supplier,
+            ])
+              _row(
+                context,
+                partyIcon(k),
+                k.plural,
+                'لنا وعلينا لكل ${k.label}',
+                (s) => s.reportCenter.partyList(k, w(s)),
+              ),
+            _row(
+              context,
+              Icons.account_balance_wallet_outlined,
+              'الصناديق',
+              'الأرقام والعملات والأرصدة',
+              (s) => s.reportCenter.fundsList(w(s)),
+            ),
+          ],
+        ),
+        gap,
+        const SectionLabel('الشامل والمطابقة'),
+        GroupList(
+          children: [
+            _row(
+              context,
+              Icons.summarize_outlined,
+              'التقرير الشامل',
+              'الملخص والصناديق والأطراف وآخر الحركات',
+              (s) => s.reportCenter.comprehensive(w(s)),
+            ),
+            _row(
+              context,
+              Icons.fact_check_outlined,
+              'تقرير المطابقة',
+              'الأرصدة والأرباح والفائض أو العجز وفحوص الدفاتر',
+              (s) => s.reportCenter.reconciliation(w(s)),
+            ),
+          ],
+        ),
+        gap,
+        const SectionLabel('بفترة'),
+        PeriodPicker(
+          preset: _preset,
+          period: _period,
+          onChanged:
+              (i, p) => setState(() {
+                _preset = i;
+                _period = p;
+              }),
+        ),
+        const SizedBox(height: 8),
+        GroupList(
+          children: [
+            _row(
+              context,
+              Icons.timeline,
+              'سجل الحركات',
+              _period.label,
+              (s) => s.reportCenter.movements(
+                w(s),
+                from: _period.from,
+                to: _period.to,
+              ),
+            ),
+            _row(
+              context,
+              Icons.insights_outlined,
+              'مصادر الربح',
+              _period.label,
+              (s) => s.reportCenter.profitSources(
+                w(s),
+                from: _period.from,
+                to: _period.to,
+              ),
+            ),
+          ],
+        ),
+        if (cycles.isNotEmpty) ...[
+          gap,
+          const SectionLabel('تقرير الدورة الموحّد'),
+          GroupList(
+            children: [
+              for (final c in cycles.take(24))
+                _row(
+                  context,
+                  Icons.calendar_today_outlined,
+                  c.name.isEmpty ? 'دورة #${c.id}' : c.name,
+                  null,
+                  (s) => s.reportCenter.cycleUnified(c.id, w(s)),
+                ),
+            ],
           ),
         ],
       ];

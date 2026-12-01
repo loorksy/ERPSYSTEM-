@@ -1,15 +1,16 @@
 // Flutter 3.50 deprecates its bundled Material exports; keep the SDK widgets.
 // ignore_for_file: deprecated_member_use
 
-import 'dart:typed_data';
-
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../../accounting/books.dart';
 import '../../accounting/chart.dart';
+import '../../accounting/currencies.dart';
 import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
 import '../../app_services.dart';
+import '../../services/excel_report.dart';
 import '../../services/pdf_reports.dart';
 import '../erp_theme.dart';
 import '../erp_widgets.dart';
@@ -46,6 +47,26 @@ String dateLabel(String iso, {bool year = true}) {
   if (d == null) return iso;
   return '${d.day} ${arabicMonths[d.month - 1]}${year ? ' ${d.year}' : ''}';
 }
+
+/// Disposes [controllers] used by a sheet once it has finished closing
+/// (its future completes when the closing animation starts, while its
+/// fields still listen to them).
+void disposeLater(Iterable<ChangeNotifier> controllers) {
+  final list = controllers.toList();
+  Future<void>.delayed(const Duration(seconds: 1), () {
+    for (final c in list) {
+      c.dispose();
+    }
+  });
+}
+
+/// «1,250.00 TRY» kept in one left-to-right piece inside Arabic text.
+String fxText(int cents, String currency) =>
+    ltr('${formatCents(cents)} $currency');
+
+/// «34.5 TRY / 1 USD» kept in one piece inside Arabic text.
+String rateText(double rate, String currency, String base) =>
+    ltr('${formatRate(rate)} $currency / 1 $base');
 
 /// An amount in cents, left-to-right, coloured by sign when asked.
 class Money extends StatelessWidget {
@@ -306,6 +327,167 @@ class _AccountPickerSheetState extends State<_AccountPickerSheet> {
   }
 }
 
+/// The fund a form starts with: [preferred], else the main fund, else the
+/// first one (in the books' currency unless [foreign]).
+Future<FundInfo?> defaultFund(
+  AppServices s, {
+  int? preferred,
+  bool foreign = true,
+}) async {
+  final funds = [
+    for (final f in await s.books.fundInfos())
+      if (foreign || !f.foreign) f,
+  ];
+  if (funds.isEmpty) return null;
+  return funds.where((f) => f.account.id == preferred).firstOrNull ??
+      funds.where((f) => f.main).firstOrNull ??
+      funds.first;
+}
+
+/// Picks a fund (null when cancelled). Only the funds in the books'
+/// currency unless [foreign]: the operations that take an amount in the
+/// fund's own currency (vouchers, transfers, expenses, party receipts and
+/// payments).
+Future<Account?> pickFund(
+  BuildContext context, {
+  int? selectedId,
+  bool foreign = false,
+  String title = 'الصندوق',
+  int? exclude,
+}) async {
+  final s = AppScope.read(context);
+  final funds = [
+    for (final f in await s.books.fundInfos())
+      if ((foreign || !f.foreign) && f.account.id != exclude) f,
+  ];
+  if (!context.mounted) return null;
+  return showAppSheet<Account>(
+    context,
+    (ctx) => AppSheet(
+      title: title,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (funds.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'لا صناديق',
+                textAlign: TextAlign.center,
+                style: Ds.caption,
+              ),
+            ),
+          for (final f in funds)
+            ChoiceTile(
+              icon:
+                  f.account.id == selectedId
+                      ? Icons.check
+                      : Icons.account_balance_wallet_outlined,
+              label: f.account.name,
+              selected: f.account.id == selectedId,
+              tail: FundAmountText(f, size: 13.5),
+              onTap: () => Navigator.pop(ctx, f.account),
+            ),
+          if (!foreign)
+            Caption(
+              'الصناديق بعملات أخرى لا تظهر هنا: هذه العملية بعملة الدفاتر.',
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// A fund's balance: «1,250.00» in the books' currency, or «42,500.00 TRY»
+/// for a fund kept in another currency.
+class FundAmountText extends StatelessWidget {
+  const FundAmountText(this.fund, {super.key, this.size = 15, this.color});
+  final FundInfo fund;
+  final double size;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    fund.foreign
+        ? '${formatCents(fund.fxBalance)} ${fund.currency}'
+        : formatCents(fund.balance),
+    textDirection: TextDirection.ltr,
+    style: TextStyle(
+      fontSize: size,
+      fontWeight: FontWeight.w700,
+      color: color ?? (fund.balance < 0 ? Tw.danger : Tw.ink),
+      fontFeatures: const [FontFeature.tabularFigures()],
+    ),
+  );
+}
+
+/// An exchange-rate field («34.5»).
+class RateField extends StatelessWidget {
+  const RateField({super.key, required this.controller, this.onChanged});
+  final TextEditingController controller;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => ErpTextField(
+    controller: controller,
+    hint: 'مثال: 34.5',
+    ltr: true,
+    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+    onChanged: onChanged,
+  );
+}
+
+/// What an amount typed in a foreign fund's currency is worth in the
+/// books: money in at the typed [rate], money out at the fund's average
+/// cost.
+class FxFields extends StatelessWidget {
+  const FxFields({
+    super.key,
+    required this.fund,
+    required this.base,
+    required this.inflow,
+    this.rate,
+    required this.amount,
+    this.onChanged,
+  });
+  final FundInfo fund;
+  final String base;
+  final bool inflow;
+
+  /// The rate field of money in (unused for money out).
+  final TextEditingController? rate;
+  final int? amount;
+  final VoidCallback? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final cur = fund.currency;
+    final a = amount ?? 0;
+    final rate = this.rate;
+    if (inflow && rate != null) {
+      final r = parseRate(rate.text);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetLabel('سعر الصرف: كم $cur مقابل ${ltr('1 $base')}'),
+          RateField(controller: rate, onChanged: (_) => onChanged?.call()),
+          Caption(
+            r == null || a <= 0
+                ? 'يدخل المبلغ بـ$cur إلى «${fund.account.name}»، ويُقيَّد في الدفاتر بقيمته بـ$base على هذا السعر.'
+                : 'قيمته في الدفاتر: ${fxText((a / r).round(), base)}',
+          ),
+        ],
+      );
+    }
+    final avg = fund.averageRate;
+    return Caption(
+      'المبلغ بـ$cur من رصيد «${fund.account.name}» (${fxText(fund.fxBalance, cur)})'
+      '${avg == null ? '' : '، ويخرج بمتوسط تكلفته ${rateText(avg, cur, base)}'}'
+      '${avg == null || a <= 0 ? '.' : ': قيمته ≈ ${fxText((a / avg).round(), base)}.'}',
+    );
+  }
+}
+
 IconData _iconOf(Account a) => switch (a.type) {
   AccountType.asset => Icons.account_balance_wallet_outlined,
   AccountType.liability => Icons.call_made,
@@ -517,6 +699,10 @@ IconData _kindIcon(String kind) => switch (kind) {
   EntryKind.fx => Icons.currency_exchange,
   EntryKind.salarySwap => Icons.currency_exchange,
   EntryKind.cycle => Icons.calendar_today_outlined,
+  EntryKind.closing => Icons.lock_clock_outlined,
+  EntryKind.stockCount => Icons.inventory_outlined,
+  EntryKind.deferred => Icons.schedule_outlined,
+  EntryKind.revaluation => Icons.price_change_outlined,
   _ => Icons.edit_note,
 };
 
@@ -587,6 +773,41 @@ Future<void> showEntrySheet(BuildContext context, int entryId) async {
               small: true,
             ),
           ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: ErpButton(
+                  label: 'طباعة السند',
+                  icon: Icons.print_outlined,
+                  height: 40,
+                  kind: ErpButtonKind.indigoSoft,
+                  onPressed:
+                      () => exportReport(
+                        ctx,
+                        'سند ${e.number}',
+                        (s) => s.reportCenter.voucher(e.id, s.workspace.name),
+                      ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ErpButton(
+                  label: 'Excel',
+                  icon: Icons.grid_on_outlined,
+                  height: 40,
+                  kind: ErpButtonKind.soft,
+                  onPressed:
+                      () => exportReport(
+                        ctx,
+                        'سند ${e.number}',
+                        (s) => s.reportCenter.voucher(e.id, s.workspace.name),
+                        excel: true,
+                      ),
+                ),
+              ),
+            ],
+          ),
           const SheetLabel('السطور'),
           FormRows(
             children: [
@@ -674,56 +895,96 @@ class HubRow extends StatelessWidget {
   );
 }
 
-/// The «PDF» header button: builds the report and lets the user save or
-/// share the file.
-class PdfButton extends StatefulWidget {
-  const PdfButton({super.key, required this.name, required this.build});
-  final String name;
-  final Future<Uint8List> Function(PdfReports pdf, AppServices s) build;
-  @override
-  State<PdfButton> createState() => _PdfButtonState();
+/// Builds [doc] as a PDF or an Excel file and lets the user save it.
+Future<void> exportReport(
+  BuildContext context,
+  String name,
+  Future<ReportDoc> Function(AppServices s) doc, {
+  bool excel = false,
+}) async {
+  final s = AppScope.read(context);
+  try {
+    final d = await doc(s);
+    final bytes =
+        excel ? excelReport(d) : await (await PdfReports.load()).render(d);
+    final safe = '$name ${s.workspace.name} ${Ledger.today()}'.replaceAll(
+      RegExp(r'[\\/:*?"<>|]'),
+      '_',
+    );
+    final saved = await FilePicker.platform.saveFile(
+      dialogTitle: 'حفظ التقرير',
+      fileName: '$safe.${excel ? 'xlsx' : 'pdf'}',
+      type: FileType.custom,
+      allowedExtensions: [excel ? 'xlsx' : 'pdf'],
+      bytes: bytes,
+    );
+    if (saved != null && context.mounted) {
+      showToast(context, 'حُفظ التقرير', ToastType.success);
+    }
+  } on LedgerException catch (e) {
+    if (context.mounted) showToast(context, e.message, ToastType.error);
+  } catch (e) {
+    if (context.mounted) {
+      showToast(context, 'تعذر إنشاء التقرير: $e', ToastType.error);
+    }
+  }
 }
 
-class _PdfButtonState extends State<PdfButton> {
+/// The «تصدير» header button: the report as PDF or Excel.
+class ExportButton extends StatefulWidget {
+  const ExportButton({super.key, required this.name, required this.doc});
+  final String name;
+  final Future<ReportDoc> Function(AppServices s) doc;
+  @override
+  State<ExportButton> createState() => _ExportButtonState();
+}
+
+class _ExportButtonState extends State<ExportButton> {
   bool _busy = false;
 
-  Future<void> _go() async {
+  Future<void> _go(bool excel) async {
     setState(() => _busy = true);
-    final s = AppScope.read(context);
-    try {
-      final bytes = await widget.build(await PdfReports.load(), s);
-      final safe = '${widget.name} ${s.workspace.name} ${Ledger.today()}'
-          .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-      final saved = await FilePicker.platform.saveFile(
-        dialogTitle: 'حفظ التقرير',
-        fileName: '$safe.pdf',
-        type: FileType.custom,
-        allowedExtensions: const ['pdf'],
-        bytes: bytes,
-      );
-      if (saved != null && mounted) {
-        showToast(context, 'حُفظ التقرير', ToastType.success);
-      }
-    } catch (e) {
-      if (mounted) {
-        showToast(context, 'تعذر إنشاء التقرير: $e', ToastType.error);
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    await exportReport(context, widget.name, widget.doc, excel: excel);
+    if (mounted) setState(() => _busy = false);
   }
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: 'تقرير PDF',
-    onPressed: _busy ? null : _go,
-    icon:
-        _busy
-            ? const SizedBox(
+  Widget build(BuildContext context) =>
+      _busy
+          ? const Padding(
+            padding: EdgeInsets.all(12),
+            child: SizedBox(
               width: 20,
               height: 20,
               child: CircularProgressIndicator(strokeWidth: 2),
-            )
-            : Icon(Icons.picture_as_pdf_outlined, size: 23, color: Tw.ink2),
-  );
+            ),
+          )
+          : PopupMenuButton<bool>(
+            tooltip: 'تصدير',
+            icon: Icon(Icons.ios_share, size: 22, color: Tw.ink2),
+            onSelected: _go,
+            itemBuilder:
+                (_) => [
+                  PopupMenuItem(
+                    value: false,
+                    child: Row(
+                      children: [
+                        Icon(Icons.picture_as_pdf_outlined, color: Tw.ink2),
+                        const SizedBox(width: 10),
+                        const Text('PDF'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: true,
+                    child: Row(
+                      children: [
+                        Icon(Icons.grid_on_outlined, color: Tw.ink2),
+                        const SizedBox(width: 10),
+                        const Text('Excel'),
+                      ],
+                    ),
+                  ),
+                ],
+          );
 }

@@ -273,7 +273,7 @@ class AuditRun {
 class AppDatabase {
   AppDatabase._(this._db);
   final Database _db;
-  static const schemaVersion = 8;
+  static const schemaVersion = 9;
 
   /// The raw database, for the ledger (same file, same transactions).
   Database get raw => _db;
@@ -311,6 +311,9 @@ class AppDatabase {
           if (oldVersion < 6) await Ledger.createTables(db);
           if (oldVersion == 6) await Ledger.upgradeTo7(db);
           if (oldVersion == 7) await Ledger.upgradeTo8(db);
+          if (oldVersion >= 6 && oldVersion < 9) {
+            await Ledger.createV9Tables(db);
+          }
         },
       ),
     );

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../accounting/chart.dart';
 import '../../accounting/money.dart';
 import '../../accounting/parties.dart';
+import '../../services/report_docs.dart';
 import '../erp_theme.dart';
 import '../erp_widgets.dart';
 import '../help.dart';
@@ -46,10 +47,10 @@ class _DebtsPageState extends State<DebtsPage> {
     help: debtsHelp,
     actions:
         (context, data) => [
-          PdfButton(
+          ExportButton(
             name: 'الديون',
-            build:
-                (p, s) => p.parties(
+            doc:
+                (s) async => ReportDocs.parties(
                   s.workspace.name,
                   'الديون (لنا وعلينا)',
                   data
@@ -219,7 +220,7 @@ class _PaymentDuePageState extends State<PaymentDuePage> {
     help: dueHelp,
     load: (s) async {
       final due = await s.parties.paymentDue();
-      final funds = await s.books.funds();
+      final funds = await s.books.baseFunds();
       return (due: due, funds: funds);
     },
     build: (context, data, reload) {
@@ -399,9 +400,8 @@ class _PaymentDuePageState extends State<PaymentDuePage> {
                         _busy = false;
                         if (ok) {
                           _selected.clear();
-                          for (final c in _amounts.values) {
-                            c.dispose();
-                          }
+                          // The fields are removed by this rebuild.
+                          disposeLater(_amounts.values);
                           _amounts.clear();
                         }
                       });

@@ -80,9 +80,14 @@ class Reports {
     String? from,
     String? to,
     bool archived = false,
+    Set<String> excludeKinds = const {},
   }) async {
     final all = await ledger.accounts(archived: true);
-    final b = await ledger.balances(from: from, to: to);
+    final b = await ledger.balances(
+      from: from,
+      to: to,
+      excludeKinds: excludeKinds,
+    );
     final kids = <int?, List<Account>>{};
     for (final a in all) {
       kids.putIfAbsent(a.parentId, () => []).add(a);
@@ -107,8 +112,9 @@ class Reports {
     AccountType type, {
     String? from,
     String? to,
+    Set<String> excludeKinds = const {},
   }) async {
-    final roots = await tree(from: from, to: to);
+    final roots = await tree(from: from, to: to, excludeKinds: excludeKinds);
     final r = roots.where((n) => n.account.type == type).toList();
     if (r.length == 1) return r.first;
     // Several roots of one type (not in the default chart): a virtual sum.
@@ -135,12 +141,26 @@ class Reports {
   Future<IncomeStatement> incomeStatement({String? from, String? to}) async {
     final end = to ?? Ledger.today();
     return IncomeStatement(
-      revenue: await _root(AccountType.revenue, from: from, to: end),
-      expenses: await _root(AccountType.expense, from: from, to: end),
+      revenue: await _root(
+        AccountType.revenue,
+        from: from,
+        to: end,
+        excludeKinds: _closing,
+      ),
+      expenses: await _root(
+        AccountType.expense,
+        from: from,
+        to: end,
+        excludeKinds: _closing,
+      ),
       from: from,
       to: end,
     );
   }
+
+  /// Closing entries move the year's result to «الأرباح المحتجزة»: the
+  /// income statement leaves them out (the balance sheet keeps them).
+  static const _closing = {EntryKind.closing};
 
   Future<BalanceSheet> balanceSheet({String? date}) async {
     final end = date ?? Ledger.today();
@@ -293,7 +313,46 @@ class Reports {
       todayRevenue: day.revenue.balance,
       todayExpenses: day.expenses.balance,
       recent: await ledger.entries(limit: 6),
+      paymentDue: parties.fold(0, (n, p) {
+        final due =
+            p.groupRole == Roles.accreditationsPayable ||
+            p.groupRole == Roles.subAgencies;
+        return n + (due && p.balance < 0 ? -p.balance : 0);
+      }),
+      stockValue: sumRole(Roles.inventory),
+      deferred: await deferredTotal(),
     );
+  }
+
+  /// The profit of a financial cycle: revenue minus expenses of its posted
+  /// entries («ترحيل الدورات», ref `cycle:<id>:…`; a reposted part and its
+  /// reversal cancel out).
+  Future<int> cycleProfit(int cycleId) async {
+    final r = await ledger.db.rawQuery(
+      'SELECT COALESCE(SUM(l.credit - l.debit), 0) AS p FROM acc_lines l '
+      'JOIN acc_entries e ON e.id = l.entry_id '
+      'JOIN acc_accounts a ON a.id = l.account_id '
+      "WHERE e.ref LIKE ? AND a.type IN ('revenue', 'expense')",
+      ['cycle:$cycleId:%'],
+    );
+    return (r.first['p'] as num?)?.toInt() ?? 0;
+  }
+
+  /// The deferred salaries of a cycle.
+  Future<int> cycleDeferred(int cycleId) async {
+    final r = await ledger.db.rawQuery(
+      'SELECT COALESCE(SUM(amount), 0) AS t FROM acc_deferred_lines WHERE cycle_id = ?',
+      [cycleId],
+    );
+    return (r.first['t'] as num?)?.toInt() ?? 0;
+  }
+
+  /// The deferred salaries of the members (all cycles).
+  Future<int> deferredTotal() async {
+    final r = await ledger.db.rawQuery(
+      'SELECT COALESCE(SUM(amount), 0) AS t FROM acc_deferred_lines',
+    );
+    return (r.first['t'] as num?)?.toInt() ?? 0;
   }
 }
 
@@ -307,6 +366,9 @@ class Dashboard {
     required this.todayRevenue,
     required this.todayExpenses,
     required this.recent,
+    this.paymentDue = 0,
+    this.stockValue = 0,
+    this.deferred = 0,
   });
   final int cash;
   final int receivables;
@@ -316,6 +378,15 @@ class Dashboard {
   final int todayRevenue;
   final int todayExpenses;
   final List<JournalEntry> recent;
+
+  /// What we owe the accreditations and sub-agencies («مطلوب دفع»).
+  final int paymentDue;
+
+  /// Value of the stock at cost.
+  final int stockValue;
+
+  /// Deferred salaries of the members.
+  final int deferred;
   int get monthNet => monthRevenue - monthExpenses;
   int get todayNet => todayRevenue - todayExpenses;
 }

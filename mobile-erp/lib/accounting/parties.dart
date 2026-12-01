@@ -651,10 +651,13 @@ class Parties {
     String memo = '',
     String? date,
     bool returned = false,
+    double? rate,
   }) async {
     _positive(amount);
     final p = await _partyOf(partyId);
-    final s = _offset(p, amount, offset);
+    // For a fund in another currency [amount] is in that currency.
+    final side = await books.fundSide(fundId, amount, inflow: true, rate: rate);
+    final s = _offset(p, side.base, offset);
     return ledger.post(
       EntryDraft(
         date: date ?? Ledger.today(),
@@ -664,10 +667,14 @@ class Parties {
                 : memo.trim(),
         kind: returned ? EntryKind.returned : EntryKind.receipt,
         ref: ref(p?.account.id ?? partyId),
-        meta: s > 0 ? {'offset': s} : null,
+        meta: {
+          if (s > 0) 'offset': s,
+          if (side.fx != null) 'fx': side.fx,
+          if (side.fx != null) 'rate': rate,
+        },
         lines: [
-          JournalLine(accountId: fundId, debit: amount),
-          ..._credit(p, partyId, amount, s),
+          JournalLine(accountId: fundId, debit: side.base, fxAmount: side.fx),
+          ..._credit(p, partyId, side.base, s),
         ],
       ),
     );
@@ -683,7 +690,9 @@ class Parties {
     String? date,
   }) async {
     _positive(amount);
-    await _coverIfFund(fundId, amount);
+    // Checks the fund covers it; for a fund in another currency [amount] is
+    // in that currency, at its average cost.
+    final side = await books.fundSide(fundId, amount, inflow: false);
     final p = await _partyOf(partyId);
     return ledger.post(
       EntryDraft(
@@ -694,9 +703,10 @@ class Parties {
                 : memo.trim(),
         kind: EntryKind.payment,
         ref: ref(p?.account.id ?? partyId),
+        meta: side.fx == null ? null : {'fx': side.fx},
         lines: [
-          ..._debit(p, partyId, amount),
-          JournalLine(accountId: fundId, credit: amount),
+          ..._debit(p, partyId, side.base),
+          JournalLine(accountId: fundId, credit: side.base, fxAmount: side.fx),
         ],
       ),
     );
@@ -983,27 +993,86 @@ class Parties {
     List<(String name, int amount)> rows, {
     required bool toUs,
     String? date,
+  }) => importRows(
+    kind,
+    [for (final (name, amount) in rows) ImportRow('', name, amount)],
+    toUs: toUs,
+    date: date,
+  );
+
+  /// Bulk opening balances from rows of «الكود، الاسم، المبلغ» (a file, a
+  /// Google sheet or pasted lines, the web ERP's `bulk-balance`): a party
+  /// is found by its code, else by its name, else created with both.
+  Future<({int created, int lines, JournalEntry? entry})> importRows(
+    PartyKind kind,
+    List<ImportRow> rows, {
+    required bool toUs,
+    String? date,
   }) async {
-    final existing = {
-      for (final p in await list(kind, archived: true)) p.name.trim(): p,
+    final all = await list(kind, archived: true);
+    final byName = {for (final p in all) p.name.trim(): p};
+    final byCode = {
+      for (final p in all)
+        if (p.code.trim().isNotEmpty) p.code.trim(): p,
     };
     var created = 0;
     final amounts = <int, int>{};
-    for (final (name, amount) in rows) {
-      final n = name.trim();
-      if (n.isEmpty || amount == 0) continue;
-      var p = existing[n];
+    for (final r in rows) {
+      if (!r.valid) continue;
+      final code = r.code.trim();
+      final n = r.name.trim().isEmpty ? code : r.name.trim();
+      var p = (code.isEmpty ? null : byCode[code]) ?? byName[n];
       if (p == null) {
-        p = await add(kind, n);
-        existing[n] = p;
+        p = await add(kind, n, code: code);
+        byName[n] = p;
+        if (code.isNotEmpty) byCode[code] = p;
         created++;
       }
       final id = toUs ? p.account.id : p.owedAccountId;
-      amounts[id] = (amounts[id] ?? 0) + (toUs ? amount : -amount);
+      amounts[id] = (amounts[id] ?? 0) + (toUs ? r.amount : -r.amount);
     }
     if (amounts.isEmpty) return (created: created, lines: 0, entry: null);
     final entry = await books.openingBalances(amounts, date: date);
     return (created: created, lines: amounts.length, entry: entry);
+  }
+
+  /// The rows of a sheet or a file: A code, B name, C amount (the web
+  /// ERP's columns, header row first), or just «الاسم، المبلغ». A first
+  /// row without an amount is the header.
+  static List<ImportRow> parseTable(List<List<String>> rows) {
+    final out = <ImportRow>[];
+    for (var i = 0; i < rows.length; i++) {
+      final cells = [for (final c in rows[i]) c.trim()];
+      while (cells.isNotEmpty && cells.last.isEmpty) {
+        cells.removeLast();
+      }
+      if (cells.isEmpty) continue;
+      ImportRow row;
+      if (cells.length >= 3) {
+        row = ImportRow.parse(cells[0], cells[1], cells[2], line: i + 1);
+      } else if (cells.length == 2) {
+        row = ImportRow.parse('', cells[0], cells[1], line: i + 1);
+      } else {
+        row = ImportRow('', cells[0], 0, line: i + 1, error: 'لا مبلغ');
+      }
+      // The header: the first row whose amount is not a number.
+      if (i == 0 && out.isEmpty && !row.valid) continue;
+      out.add(row);
+    }
+    return out;
+  }
+
+  /// Pasted lines: «الاسم المبلغ», or «الكود الاسم المبلغ» when the cells
+  /// are separated by tabs (copied from Excel / Google Sheets).
+  static List<ImportRow> parsePasted(String text) {
+    final lines = text.split(RegExp(r'\r?\n'));
+    if (lines.any((l) => '\t'.allMatches(l).length >= 2)) {
+      return parseTable([for (final l in lines) l.split('\t')]);
+    }
+    return [
+      for (final (name, amount) in parseLines(text))
+        ImportRow('', name, amount),
+    ];
   }
 
   /// «الاسم المبلغ» per line (tab, comma or spaces before the amount).
@@ -1022,4 +1091,33 @@ class Parties {
     }
     return out;
   }
+}
+
+/// One row of a bulk balance import.
+class ImportRow {
+  const ImportRow(this.code, this.name, this.amount, {this.line, this.error});
+
+  /// [amount] as typed in the sheet («1,200.50», «١٢٠٠»).
+  factory ImportRow.parse(
+    String code,
+    String name,
+    String amount, {
+    int? line,
+  }) {
+    final a = parseCents(amount.replaceAll('−', '-'));
+    final err =
+        code.trim().isEmpty && name.trim().isEmpty
+            ? 'الكود أو الاسم مطلوب'
+            : (a == null || a <= 0 ? 'مبلغ غير صالح' : null);
+    return ImportRow(code, name, a ?? 0, line: line, error: err);
+  }
+
+  final String code;
+  final String name;
+  final int amount;
+
+  /// The row in the sheet (1-based), for the preview.
+  final int? line;
+  final String? error;
+  bool get valid => error == null && amount > 0;
 }

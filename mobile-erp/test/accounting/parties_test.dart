@@ -306,6 +306,42 @@ void main() {
     expect(ahmad.toThem, 140000);
   });
 
+  test('bulk balances from a sheet: code, name, amount', () async {
+    final rows = Parties.parseTable([
+      ['الكود', 'الاسم', 'الرصيد'],
+      ['A1', 'مكتب النور', '1,500'],
+      ['A2', 'مكتب الأمل', '٢٥٠٫٥'],
+      ['', '', ''],
+      ['A3', 'بلا مبلغ', 'x'],
+      ['A1', 'مكتب النور', '100'],
+    ]);
+    expect(rows.length, 4);
+    expect(rows.where((r) => r.valid).length, 3);
+    expect(rows[2].error, 'مبلغ غير صالح');
+    final r = await parties.importRows(
+      PartyKind.accreditation,
+      rows,
+      toUs: false,
+    );
+    expect(r.created, 2);
+    var list = await parties.list(PartyKind.accreditation);
+    final nour = list.firstWhere((p) => p.code == 'A1');
+    expect(nour.name, 'مكتب النور');
+    expect(nour.toThem, 160000);
+    expect(list.firstWhere((p) => p.code == 'A2').toThem, 25050);
+    // Matched by code even when the name in the sheet changed.
+    await parties.importRows(PartyKind.accreditation, [
+      const ImportRow('A2', 'اسم آخر', 1000),
+    ], toUs: true);
+    list = await parties.list(PartyKind.accreditation);
+    expect(list.length, 2);
+    expect(list.firstWhere((p) => p.code == 'A2').toUs, 1000);
+    // Tab-separated paste with a code column is read as a table.
+    final pasted = Parties.parsePasted('B7\tوكيل\t300\nB8\tآخر\t20');
+    expect(pasted.map((x) => x.code).toList(), ['B7', 'B8']);
+    expect(pasted.first.amount, 30000);
+  });
+
   test(
     'a v0.1 workspace that used code 14 still gets the new groups',
     () async {

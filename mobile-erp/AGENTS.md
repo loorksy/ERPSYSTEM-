@@ -32,7 +32,7 @@
 - **حساب جديد في الشجرة الافتراضية:** أضفه إلى `defaultChart` برمز جديد. `ensureSeeded` يضيفه للمساحات الموجودة. لا تغيّر رموز أو أدوار الموجود.
 - **التقارير** تُحسب من `balances` / `statement` / `tree` فقط. اللوحة والتقارير يجب أن تبقى متطابقة.
 - **بعد أي كتابة من الواجهة** استدعِ `AppServices.booksChanged()` (أو استعمل `runPosting`) لتُحدَّث الشاشات.
-- **المخطط 6:** جداول `acc_accounts` و`acc_entries` و`acc_lines` في قاعدة مساحة العمل نفسها (`Ledger.createTables`). أي تغيير في المخطط يرفع `AppDatabase.schemaVersion` مع `onUpgrade`.
+- **المخطط 6:** جداول `acc_accounts` و`acc_entries` و`acc_lines` في قاعدة مساحة العمل نفسها (`Ledger.createTables`). أي تغيير في المخطط يرفع `AppDatabase.schemaVersion` مع `onUpgrade`، واختبار ترقية في `test/accounting/upgrade_test.dart`. المخطط الحالي 9.
 
 ## الأقسام فوق الدفتر (المراحل 2–4)
 
@@ -54,13 +54,33 @@
 - **المخطط 7:** `meta` في `acc_entries` (JSON لتفاصيل العملية: نسب، أسعار، كميات). يُقرأ في `JournalEntry.meta`.
 - **الميزانية:** تنقل أرصدة الأطراف المعاكسة لجهة مجموعتها (`Reports._strip`). أي مجموعة أطراف جديدة تُضاف إلى `Roles.partyGroups`.
 
+## الإصدار 1.1 (المخطط 9، `docs/ACCOUNTING.md` ← «الإصدار 1.1»)
+
+- **الصناديق بعملة أخرى:** كل سطر على صندوق في `ledger.foreignFunds()` يحمل `fxAmount`، وإلا يرفضه `Ledger.post`. احسب جهة الصندوق بـ`books.fundSide` (القبض بسعر، والصرف بمتوسط التكلفة)، ولا تكتب سطر صندوق بنفسك.
+  - العمليات التي لا تأخذ مبلغًا بعملة الصندوق تختار صناديق عملة الدفاتر فقط: `pickFund` بلا `foreign`، و`books.baseFunds()`.
+- **القفل والإقفال:**
+  - `_post` يرفض أي تاريخ ≤ `lockedUntil()`.
+  - قيود `EntryKind.closing` خارج قائمة الدخل (`Reports._closing`).
+  - إلغاء قيد إقفال يُسجَّل بتاريخه وبنوعه.
+- **المؤجل:** `acc_deferred_lines` تفصيل لحساب `deferred_salaries`.
+  - غيّر الأسطر عبر `Deferred` فقط (`rebuild`، `deduct`، `addToMember`، `merge`)، ثم `sync()` يسجّل الفرق مقابل المعتمد الرئيسي.
+  - ما يُكتب في الحساب مع السطر في القيد نفسه (المكافأة) لا يحتاج `sync`.
+  - `rebuild` يحترم ما أُخذ أو دُمج من الدورة (`acc_member_events`). لا تحذف الأحداث.
+- **التقارير:** كل تقرير جديد `ReportDoc` في `ReportCenter` أو `ReportDocs`. يُعرض بـ`ExportButton` في رأس الصفحة أو بـ`exportReport` (PDF وExcel). لا ترسم PDF في الشاشة نفسها.
+- **قفل التطبيق** (`AppHost.lock`، `services/app_lock.dart`):
+  - الإعدادات في `kv` السجل لكل التطبيق، والرمز تجزئة مملّحة فقط.
+  - `LockGate` في `MaterialApp.builder` بـ`Overlay` خاص.
+  - `MainActivity` يبقى `FlutterFragmentActivity` بثيمات AppCompat، لأن البصمة (`local_auth`) تحتاجه.
+- **متحكمات النصوص في الأوراق:** لا تستدعِ `dispose()` بعد `await showAppSheet(...)` مباشرة، فالورقة ما زالت تُغلق وحقولها تستمع. استعمل `disposeLater([...])`، أو اجعل الورقة `StatefulWidget` تملك متحكماتها.
+
 ## الواجهة
 
 - **التبويبات** (`AppTabs` في `shell.dart`): الرئيسية، العمليات، الدورات (تدقيق الرواتب)، التقارير، المزيد.
   - العمليات والتقارير والمزيد صفحات فهرس (`HubPage`). الرئيسية فيها «صادر / وارد» (`showQuickActions`). صفحاتها تُفتح داخل التبويب بـ`openPage`، و`ScreenHeader` يُظهر «→» عندما يمكن الرجوع.
   - `AppTabs.settings` ليس تبويبًا: يفتح الإعدادات فوق «المزيد».
 - **صفحات المحاسبة** في `lib/ui/books/`:
-  - `parties_pages`، `debts_page`، `trading_pages`، `members_page`، `cycle_posting_page`. الإطار `BooksPage`: تحميل، سحب للتحديث، وإعادة تحميل عند تغيّر `booksRevision`. المكونات في `books_kit.dart`: `Money`، `AmountField`، `PickerValue`، `DateValue`، `pickAccount`، `EntryRow`، `showEntrySheet`، `HubRow`.
+  - `parties_pages`، `debts_page`، `trading_pages`، `members_page`، `cycle_posting_page`، `deferred_page`، `closing_page`، `funds_page`، `reports_pages` (ومركز التقارير). الإطار `BooksPage`: تحميل، سحب للتحديث، وإعادة تحميل عند تغيّر `booksRevision`.
+  - المكونات في `books_kit.dart`: `Money`، `AmountField`، `PickerValue`، `DateValue`، `pickAccount`، `pickFund`، `FxFields`، `EntryRow`، `showEntrySheet` (مع طباعة السند)، `HubRow`، `ExportButton`، `disposeLater`.
 - **التصميم** نفسه تصميم «المدقق» (`docs/design/almudaqqiq-redesign.html`، `Ds`/`Tw`، `ui_kit.dart`):
   - الألوان عبر `Tw.*` فقط.
   - الشرح خلف «؟» واحدة لكل شاشة (`HelpItem`).

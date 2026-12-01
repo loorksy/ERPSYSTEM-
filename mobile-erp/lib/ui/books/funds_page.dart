@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../accounting/books.dart';
 import '../../accounting/chart.dart';
+import '../../accounting/currencies.dart';
 import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
 import '../erp_theme.dart';
@@ -28,6 +29,14 @@ const fundsHelp = [
     '',
     'اضغط صندوقًا لعرض كشفه والقبض والصرف والتحويل منه. الصندوق بلا رصيد يمكن أرشفته.',
   ),
+  HelpItem(
+    'عملات أخرى',
+    'الصندوق بعملة غير عملة الدفاتر (ليرة تركية، يورو…) يُحفظ رصيده بعملته. القبض فيه بسعر صرف تكتبه، والصرف منه بمتوسط تكلفته، والتحويل بين عملتين صرفٌ يُقيَّد فرقه ربحًا أو خسارة. «إعادة تقييم» تحدّث قيمته بسعر اليوم.',
+  ),
+  HelpItem(
+    'الصندوق الرئيسي',
+    'يُختار تلقائيًا في النماذج وترحيل الدورات. غيّره من صفحة الصندوق: «تعيين كصندوق رئيسي».',
+  ),
 ];
 
 class FundsPage extends StatelessWidget {
@@ -37,7 +46,11 @@ class FundsPage extends StatelessWidget {
   Widget build(BuildContext context) => BooksPage(
     title: 'الصناديق',
     help: fundsHelp,
-    load: (s) => s.books.funds(),
+    load:
+        (s) async => (
+          funds: await s.books.fundInfos(),
+          base: await s.ledger.baseCurrency(),
+        ),
     fab:
         (context, _) => FloatingActionButton.extended(
           heroTag: 'fund',
@@ -46,8 +59,10 @@ class FundsPage extends StatelessWidget {
           label: const Text('صندوق جديد'),
         ),
     build: (context, data, reload) {
-      final funds = data as List<FundBalance>;
+      final d = data as ({List<FundInfo> funds, String base});
+      final funds = d.funds;
       final total = funds.fold(0, (n, f) => n + f.balance);
+      final foreign = funds.where((f) => f.foreign).toList();
       return [
         Container(
           padding: const EdgeInsets.all(20),
@@ -55,9 +70,16 @@ class FundsPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('إجمالي النقدية', style: Ds.secondary),
+              Text('إجمالي النقدية (${d.base})', style: Ds.secondary),
               const SizedBox(height: 4),
               Money(total, size: 30, weight: FontWeight.w800),
+              if (foreign.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'منها صناديق بعملات أخرى بقيمتها الدفترية: ${foreign.map((f) => fxText(f.fxBalance, f.currency)).join('، ')}',
+                  style: Ds.caption,
+                ),
+              ],
               const SizedBox(height: 14),
               Row(
                 children: [
@@ -105,19 +127,40 @@ class FundsPage extends StatelessWidget {
               ListRow(
                 title: f.account.name,
                 leading: IconChip(
-                  Icons.account_balance_wallet_outlined,
+                  f.foreign
+                      ? Icons.currency_exchange
+                      : Icons.account_balance_wallet_outlined,
                   color: Tw.accentInk,
                   bg: Tw.accentSoft,
                 ),
                 subtitle: Text(
-                  f.account.role == Roles.mainFund
-                      ? 'الصندوق الرئيسي · ${f.account.code}'
-                      : f.account.code,
+                  [
+                    if (f.main) 'الصندوق الرئيسي',
+                    if (f.foreign) currencyName(f.currency),
+                    if (f.number.isNotEmpty) f.number,
+                    if (f.country.isNotEmpty) f.country,
+                    if (!f.main && !f.foreign && f.number.isEmpty)
+                      f.account.code,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Money(f.balance, color: f.balance < 0 ? Tw.danger : null),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        FundAmountText(f),
+                        if (f.foreign)
+                          Text(
+                            '≈ ${formatCents(f.balance)} ${d.base}',
+                            textDirection: TextDirection.ltr,
+                            style: Ds.secondary.copyWith(fontSize: 12),
+                          ),
+                      ],
+                    ),
                     const RowChevron(),
                   ],
                 ),
@@ -130,7 +173,7 @@ class FundsPage extends StatelessWidget {
   );
 }
 
-/// One fund: balance, actions and its statement.
+/// One fund: balance, actions, details and its statement.
 class FundPage extends StatelessWidget {
   const FundPage({super.key, required this.fund});
   final Account fund;
@@ -141,20 +184,26 @@ class FundPage extends StatelessWidget {
     help: fundsHelp,
     load:
         (s) async => (
-          account: await s.ledger.account(fund.id),
+          info: await s.books.fundInfo(fund.id),
           st: await s.ledger.statement(fund.id),
+          base: await s.ledger.baseCurrency(),
         ),
     build: (context, data, reload) {
       final d =
           data
               as ({
-                Account? account,
+                FundInfo? info,
                 ({int opening, List<StatementLine> lines}) st,
+                String base,
               });
-      final a = d.account ?? fund;
+      final f = d.info ?? FundInfo(account: fund, balance: 0, fxBalance: 0);
+      final a = f.account;
       final lines = d.st.lines.reversed.toList();
-      final balance =
-          d.st.lines.isEmpty ? d.st.opening : d.st.lines.last.balance;
+      final details = [
+        if (f.number.isNotEmpty) 'رقم ${f.number}',
+        if (f.country.isNotEmpty) f.country,
+        if (f.region.isNotEmpty) f.region,
+      ].join(' · ');
       return [
         Container(
           padding: const EdgeInsets.all(20),
@@ -162,12 +211,38 @@ class FundPage extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('الرصيد', style: Ds.secondary),
+              Text(
+                f.foreign ? 'الرصيد بـ${currencyName(f.currency)}' : 'الرصيد',
+                style: Ds.secondary,
+              ),
               const SizedBox(height: 4),
-              Money(balance, size: 30, weight: FontWeight.w800),
-              if (a.archived) ...[
+              FundAmountText(f, size: 30),
+              if (f.foreign) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'قيمته في الدفاتر ${fxText(f.balance, d.base)}'
+                  '${f.averageRate == null ? '' : ' · متوسط التكلفة ${rateText(f.averageRate!, f.currency, d.base)}'}',
+                  style: Ds.caption,
+                ),
+              ],
+              if (details.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(details, style: Ds.caption),
+              ],
+              if (f.main || a.archived) ...[
                 const SizedBox(height: 8),
-                const StatusBadge('مؤرشف', small: true),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    if (f.main)
+                      const StatusBadge(
+                        'الصندوق الرئيسي',
+                        small: true,
+                        tone: Tone.success,
+                      ),
+                    if (a.archived) const StatusBadge('مؤرشف', small: true),
+                  ],
+                ),
               ],
               const SizedBox(height: 14),
               Row(
@@ -227,6 +302,47 @@ class FundPage extends StatelessWidget {
         GroupList(
           children: [
             HubRow(
+              icon: Icons.info_outline,
+              title: 'تفاصيل الصندوق',
+              subtitle: 'الرقم، الدولة، المنطقة، العملة',
+              onTap:
+                  () => showFundDetailsSheet(
+                    context,
+                    f,
+                    base: d.base,
+                    hasLines: d.st.lines.isNotEmpty,
+                  ),
+            ),
+            if (!f.main && !f.foreign && !a.archived)
+              HubRow(
+                icon: Icons.star_outline,
+                title: 'تعيين كصندوق رئيسي',
+                subtitle: 'يُختار تلقائيًا في النماذج',
+                onTap: () async {
+                  final ok = await confirmDialog(
+                    context,
+                    icon: Icons.star_outline,
+                    title: 'تعيين «${a.name}» صندوقًا رئيسيًا؟',
+                    body:
+                        'يُختار تلقائيًا في السندات وترحيل الدورات. الأرصدة لا تتغير.',
+                    confirmLabel: 'تعيين',
+                  );
+                  if (!ok || !context.mounted) return;
+                  await runPosting(
+                    context,
+                    (s) => s.books.setMainFund(a.id),
+                    done: 'أصبح الصندوق الرئيسي',
+                  );
+                },
+              ),
+            if (f.foreign && !a.archived)
+              HubRow(
+                icon: Icons.price_change_outlined,
+                title: 'إعادة تقييم بسعر جديد',
+                subtitle: 'تحديث قيمته في الدفاتر بسعر اليوم',
+                onTap: () => showRevalueSheet(context, f, base: d.base),
+              ),
+            HubRow(
               icon: Icons.drive_file_rename_outline,
               title: 'تغيير الاسم',
               onTap: () async {
@@ -243,20 +359,21 @@ class FundPage extends StatelessWidget {
                 );
               },
             ),
-            HubRow(
-              icon:
-                  a.archived
-                      ? Icons.unarchive_outlined
-                      : Icons.archive_outlined,
-              title: a.archived ? 'إعادة من الأرشيف' : 'أرشفة الصندوق',
-              subtitle: a.archived ? null : 'عندما يصبح رصيده صفرًا',
-              onTap:
-                  () => runPosting(
-                    context,
-                    (s) => s.ledger.setArchived(a.id, !a.archived),
-                    done: 'تم',
-                  ),
-            ),
+            if (!f.main)
+              HubRow(
+                icon:
+                    a.archived
+                        ? Icons.unarchive_outlined
+                        : Icons.archive_outlined,
+                title: a.archived ? 'إعادة من الأرشيف' : 'أرشفة الصندوق',
+                subtitle: a.archived ? null : 'عندما يصبح رصيده صفرًا',
+                onTap:
+                    () => runPosting(
+                      context,
+                      (s) => s.ledger.setArchived(a.id, !a.archived),
+                      done: 'تم',
+                    ),
+              ),
             HubRow(
               icon: Icons.receipt_long_outlined,
               title: 'كشف الحساب بفترة',
@@ -274,44 +391,208 @@ class FundPage extends StatelessWidget {
           )
         else
           GroupList(
-            children: [for (final l in lines.take(200)) StatementRow(line: l)],
+            children: [
+              for (final l in lines.take(200))
+                StatementRow(line: l, currency: f.foreign ? f.currency : null),
+            ],
           ),
       ];
     },
   );
 }
 
-/// A statement line: memo, date, movement and the running balance.
+/// «تفاصيل الصندوق»: number, country, region, note and (while it has no
+/// entries) its currency.
+Future<void> showFundDetailsSheet(
+  BuildContext context,
+  FundInfo f, {
+  required String base,
+  required bool hasLines,
+}) async {
+  final number = TextEditingController(text: f.number);
+  final country = TextEditingController(text: f.country);
+  final region = TextEditingController(text: f.region);
+  final note = TextEditingController(text: f.note);
+  var currency = f.foreign ? f.currency : base;
+  await showAppSheet<void>(
+    context,
+    (ctx) => StatefulBuilder(
+      builder:
+          (ctx, setLocal) => AppSheet(
+            title: 'تفاصيل ${f.account.name}',
+            footer: ErpButton(
+              label: 'حفظ',
+              icon: Icons.check,
+              onPressed: () async {
+                final ok = await runPosting(
+                  ctx,
+                  (s) => s.books.saveFundInfo(
+                    f.account.id,
+                    number: number.text,
+                    country: country.text,
+                    region: region.text,
+                    note: note.text,
+                    currency: currency,
+                  ),
+                  done: 'حُفظت التفاصيل',
+                );
+                if (ok && ctx.mounted) Navigator.pop(ctx);
+              },
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SheetLabel('رقم الصندوق / الحساب', first: true),
+                ErpTextField(controller: number, hint: 'اختياري', ltr: true),
+                const SheetLabel('الدولة'),
+                ErpTextField(controller: country, hint: 'اختياري'),
+                const SheetLabel('المنطقة'),
+                ErpTextField(controller: region, hint: 'اختياري'),
+                const SheetLabel('ملاحظة'),
+                ErpTextField(controller: note, hint: 'اختياري'),
+                const SheetLabel('العملة'),
+                FormRows(
+                  children: [
+                    FormRow(
+                      'عملة الصندوق',
+                      PickerValue(
+                        text: currencyLabel(currency),
+                        onTap:
+                            hasLines || f.main
+                                ? null
+                                : () async {
+                                  final c = await pickCurrency(
+                                    ctx,
+                                    selected: currency,
+                                  );
+                                  if (c != null) setLocal(() => currency = c);
+                                },
+                      ),
+                    ),
+                  ],
+                ),
+                Caption(
+                  f.main
+                      ? 'الصندوق الرئيسي بعملة الدفاتر دائمًا.'
+                      : hasLines
+                      ? 'على الصندوق قيود؛ لا تتغير عملته. لعملة أخرى أنشئ صندوقًا جديدًا وحوّل إليه.'
+                      : 'يمكن تغيير العملة ما دام الصندوق بلا قيود.',
+                ),
+              ],
+            ),
+          ),
+    ),
+  );
+  disposeLater([number, country, region, note]);
+}
+
+/// «إعادة تقييم»: values what a foreign fund holds at a new rate.
+Future<void> showRevalueSheet(
+  BuildContext context,
+  FundInfo f, {
+  required String base,
+}) async {
+  final rate = TextEditingController(
+    text: f.averageRate == null ? '' : formatRate(f.averageRate!),
+  );
+  await showAppSheet<void>(
+    context,
+    (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) {
+        final r = parseRate(rate.text);
+        final target = r == null ? null : (f.fxBalance / r).round();
+        final diff = target == null ? 0 : target - f.balance;
+        return AppSheet(
+          title: 'إعادة تقييم ${f.account.name}',
+          footer: ErpButton(
+            label: 'تسجيل إعادة التقييم',
+            icon: Icons.check,
+            onPressed:
+                r == null || diff == 0
+                    ? null
+                    : () async {
+                      final ok = await runPosting(
+                        ctx,
+                        (s) => s.books.revalue(f.account.id, r),
+                        done: 'سُجّلت إعادة التقييم',
+                      );
+                      if (ok && ctx.mounted) Navigator.pop(ctx);
+                    },
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SheetLabel(
+                'السعر الجديد: كم ${f.currency} مقابل ${ltr('1 $base')}',
+                first: true,
+              ),
+              RateField(controller: rate, onChanged: (_) => setLocal(() {})),
+              const SizedBox(height: 10),
+              FigsRow(
+                flat: true,
+                figs: [
+                  (formatCentsShort(f.balance), 'القيمة الحالية', null),
+                  (
+                    target == null ? '—' : formatCentsShort(target),
+                    'القيمة الجديدة',
+                    null,
+                  ),
+                  (
+                    formatCentsShort(diff),
+                    diff >= 0 ? 'ربح فرق العملة' : 'خسارة فرق العملة',
+                    diff > 0 ? Tw.accentInk : (diff < 0 ? Tw.danger : null),
+                  ),
+                ],
+              ),
+              Caption(
+                'الرصيد ${fxText(f.fxBalance, f.currency)} لا يتغير؛ تتغير قيمته في الدفاتر بـ$base، والفرق يُقيَّد في «أرباح / خسائر فرق التصريف».',
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+  disposeLater([rate]);
+}
+
+/// A statement line: memo, date, movement and the running balance (in
+/// the fund's [currency] when given, with the books' value below).
 class StatementRow extends StatelessWidget {
   const StatementRow({
     super.key,
     required this.line,
     this.natural = true,
     this.debitNormal = true,
+    this.currency,
   });
   final StatementLine line;
   final bool natural;
   final bool debitNormal;
+  final String? currency;
 
   @override
   Widget build(BuildContext context) {
     final l = line;
     final move = l.debit - l.credit;
     final shownBalance = debitNormal ? l.balance : -l.balance;
+    final fx = currency != null && l.fx != null;
     return ListRow(
       title: l.memo,
       titleColor: l.reversed || l.kind == EntryKind.reversal ? Tw.ink3 : null,
       subtitle: Text(
-        '${l.lineMemo.isEmpty ? '' : '${l.lineMemo} · '}${dateLabel(l.date)} · #${l.number}${l.reversed ? ' · مُلغى' : ''}',
+        '${l.lineMemo.isEmpty ? '' : '${l.lineMemo} · '}${dateLabel(l.date)} · #${l.number}${l.reversed ? ' · مُلغى' : ''}${fx ? ' · ${formatCents(move)}' : ''}',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
       trailing: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Money(debitNormal ? move : -move, signColor: true),
+          Money(fx ? l.fx! : (debitNormal ? move : -move), signColor: true),
           Text(
-            formatCents(shownBalance),
+            fx
+                ? '${formatCents(l.fxBalance ?? 0)} $currency'
+                : formatCents(shownBalance),
             textDirection: TextDirection.ltr,
             style: Ds.secondary.copyWith(fontSize: 12.5),
           ),

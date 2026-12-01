@@ -53,6 +53,8 @@ typedef _Data =
       JournalEntry? mgmt,
       List<Party> agencies,
       Map<int, JournalEntry?> shares,
+      Map<int, int> percents,
+      Map<int, int> memberCounts,
     });
 
 class _CyclePostingPageState extends State<CyclePostingPage> {
@@ -61,6 +63,7 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
   final _w = TextEditingController();
   final _yz = TextEditingController();
   final _bases = <int, TextEditingController>{};
+  final _pcts = <int, TextEditingController>{};
   Account? _fund;
   Account? _acc;
   bool _filled = false;
@@ -68,7 +71,14 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
 
   @override
   void dispose() {
-    for (final c in [_salaries, _discount, _w, _yz, ..._bases.values]) {
+    for (final c in [
+      _salaries,
+      _discount,
+      _w,
+      _yz,
+      ..._bases.values,
+      ..._pcts.values,
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -78,6 +88,10 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
 
   TextEditingController _base(int id) =>
       _bases.putIfAbsent(id, TextEditingController.new);
+
+  /// The company's percentage of an agency for this cycle.
+  TextEditingController _pct(int id) =>
+      _pcts.putIfAbsent(id, TextEditingController.new);
 
   void _fill(_Data d) {
     if (_filled) return;
@@ -95,6 +109,9 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
       if (e != null) {
         _base(p.account.id).text = _num((e.meta['base'] as num?)?.toInt() ?? 0);
       }
+      _pct(p.account.id).text = formatPercent(
+        d.percents[p.account.id] ?? p.percentBp,
+      );
     }
   }
 
@@ -111,25 +128,35 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
     setState(() => _busy = true);
     final s = AppScope.read(context);
     try {
-      final totals = await CyclePosting.agencyTotals(f.cycle, s.sheets);
-      var created = 0;
-      for (final e in totals.entries) {
-        var p = agencies.where((a) => a.name.trim() == e.key).firstOrNull;
+      final sheets = await CyclePosting.agencySheets(f.cycle, s.sheets);
+      var created = 0, members = 0;
+      for (final a in sheets) {
+        var p = agencies.where((x) => x.name.trim() == a.title).firstOrNull;
         if (p == null) {
           p = await s.parties.add(
             PartyKind.subAgency,
-            e.key,
+            a.title,
             note: 'أُضيفت من جدول الإدارة — عدّل نسبة الشركة',
           );
           created++;
         }
-        _base(p.account.id).text = _num(e.value);
+        _base(p.account.id).text = _num(a.total);
+        if (_pct(p.account.id).text.isEmpty) {
+          _pct(p.account.id).text = formatPercent(p.percentBp);
+        }
+        // The agency's members of this cycle (its file shows them).
+        await s.cyclePosting.saveAgencyMembers(
+          f.cycle.id,
+          p.account.id,
+          a.members,
+        );
+        members += a.members.length;
       }
-      if (created > 0) s.booksChanged();
+      s.booksChanged();
       if (mounted) {
         showToast(
           context,
-          'قُرئت ${totals.length} ورقة وكالة${created > 0 ? '، وأُضيفت $created وكالة بنسبة 0٪ (عدّلها قبل الترحيل)' : ''}',
+          'قُرئت ${sheets.length} ورقة وكالة و$members عضوًا${created > 0 ? '، وأُضيفت $created وكالة بنسبة 0٪ (عدّلها قبل الترحيل)' : ''}',
           ToastType.success,
         );
       }
@@ -190,6 +217,18 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
               widget.cycleId,
               CyclePart.share(a.account.id),
             ),
+        },
+        percents: {
+          for (final a in agencies)
+            a.account.id: await p.cyclePercent(widget.cycleId, a),
+        },
+        memberCounts: {
+          for (final a in agencies)
+            a.account.id:
+                (await p.agencyMembers(
+                  a.account.id,
+                  cycleId: widget.cycleId,
+                )).length,
         },
       );
     },
@@ -339,17 +378,34 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
             children: [
               for (final p in d.agencies)
                 FormRow(
-                  '${p.name} (${formatPercent(p.percentBp)}٪)${d.shares[p.account.id] == null ? '' : ' ✓'}',
-                  SizedBox(
-                    width: 130,
-                    child: ErpTextField(
-                      controller: _base(p.account.id),
-                      hint: 'W',
-                      ltr: true,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
+                  '${p.name}${d.shares[p.account.id] == null ? '' : ' ✓'}${(d.memberCounts[p.account.id] ?? 0) > 0 ? '\n${d.memberCounts[p.account.id]} عضو' : ''}',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 104,
+                        child: ErpTextField(
+                          controller: _base(p.account.id),
+                          hint: 'W',
+                          ltr: true,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 64,
+                        child: ErpTextField(
+                          controller: _pct(p.account.id),
+                          hint: '٪',
+                          ltr: true,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
             ],
@@ -363,17 +419,26 @@ class _CyclePostingPageState extends State<CyclePostingPage> {
             loading: _busy,
             onPressed:
                 () => _run(
-                  (s) => s.cyclePosting.postShares(widget.cycleId, {
-                    for (final p in d.agencies)
-                      if ((parseCents(_base(p.account.id).text) ?? 0) > 0)
-                        p.account.id: parseCents(_base(p.account.id).text)!,
-                  }),
+                  (s) => s.cyclePosting.postShares(
+                    widget.cycleId,
+                    {
+                      for (final p in d.agencies)
+                        if ((parseCents(_base(p.account.id).text) ?? 0) > 0)
+                          p.account.id: parseCents(_base(p.account.id).text)!,
+                    },
+                    percentByParty: {
+                      for (final p in d.agencies)
+                        if (parsePercentBp(_pct(p.account.id).text) != null)
+                          p.account.id:
+                              parsePercentBp(_pct(p.account.id).text)!,
+                    },
+                  ),
                   'رُحّلت الحصص',
                 ),
           ),
         ],
         const Caption(
-          'الأرقام مقترحة من جداول الدورة ويمكن تعديلها قبل الترحيل. إعادة الترحيل تلغي القيد السابق بقيد عكسي.',
+          'الأرقام مقترحة من جداول الدورة ويمكن تعديلها قبل الترحيل. لكل وكالة: W ونسبة الشركة ٪ لهذه الدورة (تبدأ بنسبة الوكالة). إعادة الترحيل تلغي القيد السابق بقيد عكسي.',
         ),
       ];
     },

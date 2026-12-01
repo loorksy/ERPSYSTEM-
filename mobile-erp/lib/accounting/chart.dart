@@ -82,17 +82,23 @@ class JournalLine {
     this.debit = 0,
     this.credit = 0,
     this.memo = '',
+    this.fxAmount,
   });
   final int accountId;
   final int debit;
   final int credit;
   final String memo;
 
+  /// For a fund in another currency: the same movement in that currency
+  /// (cents, on the line's side). Required on such funds.
+  final int? fxAmount;
+
   JournalLine get swapped => JournalLine(
     accountId: accountId,
     debit: credit,
     credit: debit,
     memo: memo,
+    fxAmount: fxAmount,
   );
 }
 
@@ -202,6 +208,10 @@ abstract final class EntryKind {
   static const fx = 'fx';
   static const salarySwap = 'salary_swap';
   static const cycle = 'cycle';
+  static const closing = 'closing';
+  static const stockCount = 'stock_count';
+  static const deferred = 'deferred';
+  static const revaluation = 'revaluation';
 
   static String label(String kind) => switch (kind) {
     manual => 'قيد يدوي',
@@ -224,6 +234,10 @@ abstract final class EntryKind {
     fx => 'فرق تصريف',
     salarySwap => 'تبديل راتب',
     cycle => 'ترحيل دورة',
+    closing => 'قيد إقفال',
+    stockCount => 'تسوية جرد',
+    deferred => 'رواتب مؤجلة',
+    revaluation => 'إعادة تقييم عملة',
     _ => kind,
   };
 }
@@ -272,6 +286,11 @@ abstract final class Roles {
 
   /// Stage 4: column W of a cycle's management sheet.
   static const revMgmtW = 'rev_mgmt_w';
+
+  // 1.1: stock count, deferred salaries.
+  static const expStockLoss = 'exp_stock_loss';
+  static const revStockGain = 'rev_stock_gain';
+  static const deferredSalaries = 'deferred_salaries';
 
   /// Groups whose accounts are parties (people and companies we deal with).
   static const partyGroups = [
@@ -344,6 +363,14 @@ const List<SeedAccount> defaultChart = [
     Roles.salariesPayable,
   ),
   (
+    '2201',
+    'رواتب الأعضاء المؤجلة',
+    AccountType.liability,
+    '22',
+    false,
+    Roles.deferredSalaries,
+  ),
+  (
     '23',
     'المعتمدون — علينا',
     AccountType.liability,
@@ -365,6 +392,7 @@ const List<SeedAccount> defaultChart = [
     false,
     Roles.revMgmtW,
   ),
+  ('402', 'فائض المخزون', AccountType.revenue, '4', false, Roles.revStockGain),
   (
     '41',
     'أرباح خصم التحويل',
@@ -456,5 +484,13 @@ const List<SeedAccount> defaultChart = [
     '5',
     false,
     Roles.expMemberRewards,
+  ),
+  (
+    '58',
+    'عجز وتلف المخزون',
+    AccountType.expense,
+    '5',
+    false,
+    Roles.expStockLoss,
   ),
 ];

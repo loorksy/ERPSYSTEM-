@@ -84,7 +84,10 @@ class StockMove {
   final int cost;
   final int amount;
   final String? partyName;
-  bool get isSale => qty < 0;
+  bool get isSale => qty < 0 && entry.kind == EntryKind.sale;
+
+  /// «تسوية جرد»: a shortage (qty < 0) or a surplus found by counting.
+  bool get isCount => entry.kind == EntryKind.stockCount;
   int get profit => isSale ? amount - cost : 0;
 }
 
@@ -308,6 +311,73 @@ class Trading {
       return e;
     });
     return (entry: e, cost: cost, profit: total - cost);
+  }
+
+  /// «تسوية جرد»: the counted quantity [actual] of an item. A shortage
+  /// leaves at average cost to «عجز وتلف المخزون»; a surplus enters at
+  /// [unitCost] (cents per unit; the average by default) to «فائض المخزون».
+  Future<JournalEntry> countStock(
+    int itemId,
+    int actual, {
+    int? unitCost,
+    String memo = '',
+    String? date,
+  }) async {
+    if (actual < 0) throw LedgerException('الكمية لا تكون سالبة');
+    final it = await item(itemId);
+    if (it == null) throw LedgerException('الصنف غير موجود');
+    final delta = actual - it.qty;
+    if (delta == 0) throw LedgerException('الكمية مطابقة لما في الدفاتر');
+    final int value;
+    if (delta < 0) {
+      value = actual == 0 ? it.value : (it.value * -delta / it.qty).round();
+    } else {
+      final cost = unitCost ?? it.average;
+      if (cost < 0) throw LedgerException('التكلفة لا تكون سالبة');
+      value = (cost * delta / qtyScale).round();
+    }
+    if (value <= 0) throw LedgerException('قيمة الفرق صفر؛ اكتب تكلفة للوحدة');
+    final acc = await ledger.byRole(
+      delta < 0 ? Roles.expStockLoss : Roles.revStockGain,
+    );
+    return ledger.transaction((txn) async {
+      final e = await ledger.postIn(
+        txn,
+        EntryDraft(
+          date: date ?? Ledger.today(),
+          memo:
+              memo.trim().isEmpty
+                  ? '${delta < 0 ? 'عجز' : 'فائض'} جرد ${formatQty(delta.abs())} ${it.name}'
+                  : memo.trim(),
+          kind: EntryKind.stockCount,
+          ref: 'stock:$itemId',
+          meta: {
+            'item': itemId,
+            'before': it.qty,
+            'actual': actual,
+            'value': value,
+          },
+          lines:
+              delta < 0
+                  ? [
+                    JournalLine(accountId: acc.id, debit: value),
+                    JournalLine(accountId: it.account.id, credit: value),
+                  ]
+                  : [
+                    JournalLine(accountId: it.account.id, debit: value),
+                    JournalLine(accountId: acc.id, credit: value),
+                  ],
+        ),
+      );
+      await txn.insert('acc_stock_moves', {
+        'entry_id': e.id,
+        'item_id': itemId,
+        'qty': delta,
+        'cost': value,
+        'amount': 0,
+      });
+      return e;
+    });
   }
 
   /// Stock movements, newest first (one item, or one party's purchases).

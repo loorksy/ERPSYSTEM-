@@ -8,6 +8,7 @@ import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
 import '../../accounting/reports.dart';
 import '../../app_services.dart';
+import '../../services/report_docs.dart';
 import '../erp_theme.dart';
 import '../erp_widgets.dart';
 import '../help.dart';
@@ -312,10 +313,10 @@ class _StatementPageState extends State<StatementPage> {
       final st = d?.$2;
       if (d == null || st == null) return const [];
       return [
-        PdfButton(
+        ExportButton(
           name: 'كشف ${d.$1.name}',
-          build:
-              (p, s) => p.statement(
+          doc:
+              (s) async => ReportDocs.statement(
                 workspace: s.workspace.name,
                 account: d.$1,
                 from: _from,

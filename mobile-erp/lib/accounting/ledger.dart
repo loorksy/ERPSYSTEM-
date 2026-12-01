@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import 'chart.dart';
+import 'money.dart';
 
 /// A posting that breaks a rule of the ledger (unbalanced, empty, a group
 /// account…); the message is shown to the user as is.
@@ -26,6 +27,8 @@ class StatementLine {
     required this.balance,
     this.lineMemo = '',
     this.reversed = false,
+    this.fx,
+    this.fxBalance,
   });
   final int entryId;
   final int number;
@@ -39,6 +42,11 @@ class StatementLine {
   final int balance;
   final String lineMemo;
   final bool reversed;
+
+  /// For a foreign-currency fund: the movement in its currency (signed,
+  /// debit positive) and the running balance in it.
+  final int? fx;
+  final int? fxBalance;
 }
 
 /// The double-entry ledger of a workspace (its own SQLite database).
@@ -92,6 +100,52 @@ class Ledger {
     await db.execute('CREATE INDEX acc_lines_entry ON acc_lines(entry_id)');
     await db.execute('CREATE INDEX acc_entries_date ON acc_entries(date)');
     await createV7Tables(db);
+    await createV9Tables(db);
+  }
+
+  /// Schema 9 (1.1): foreign-currency amounts on lines, fund details,
+  /// deferred salaries, sub-agency members per cycle and member events.
+  static Future<void> createV9Tables(DatabaseExecutor db) async {
+    await db.execute('ALTER TABLE acc_lines ADD COLUMN fx_amount INTEGER');
+    await db.execute('''CREATE TABLE acc_funds (
+      account_id INTEGER PRIMARY KEY REFERENCES acc_accounts(id),
+      number TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT '',
+      currency TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '')''');
+    await db.execute('''CREATE TABLE acc_deferred_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cycle_id INTEGER NOT NULL,
+      member_id TEXT NOT NULL,
+      extra_id TEXT NOT NULL DEFAULT '',
+      amount INTEGER NOT NULL,
+      salary_before INTEGER NOT NULL DEFAULT 0,
+      repaid INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE (cycle_id, member_id))''');
+    await db.execute(
+      'CREATE INDEX acc_deferred_member ON acc_deferred_lines(member_id)',
+    );
+    await db.execute('''CREATE TABLE acc_agency_members (
+      cycle_id INTEGER NOT NULL,
+      party_account_id INTEGER NOT NULL REFERENCES acc_accounts(id),
+      member_id TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      w INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (cycle_id, party_account_id, member_id))''');
+    await db.execute('''CREATE TABLE acc_member_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      member_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 0,
+      cycle_id INTEGER,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL)''');
+    await db.execute(
+      'CREATE INDEX acc_member_events_member ON acc_member_events(member_id)',
+    );
   }
 
   /// Schema 7 (stage 2–3): parties and stock. Fresh databases get them from
@@ -137,6 +191,67 @@ class Ledger {
   }
 
   static String _now() => DateTime.now().toIso8601String();
+
+  // ------------------------------------------------------- settings (kv)
+
+  static Future<String?> _kv(DatabaseExecutor db, String key) async {
+    final r = await db.query(
+      'kv',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [key],
+    );
+    return r.isEmpty ? null : r.first['value'] as String?;
+  }
+
+  static Future<void> _setKv(DatabaseExecutor db, String key, String? value) =>
+      db.insert('kv', {
+        'key': key,
+        'value': value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  /// Entries dated on or before this day are refused («إقفال الفترة»).
+  Future<String?> lockedUntil([DatabaseExecutor? db]) async {
+    final v = await _kv(db ?? _db, 'books_lock_until');
+    return v == null || v.isEmpty ? null : v;
+  }
+
+  Future<void> setLockedUntil(String? date) =>
+      _setKv(_db, 'books_lock_until', date);
+
+  /// A setting of the books (kv of the workspace database).
+  Future<String?> setting(String key) => _kv(_db, key);
+  Future<void> setSetting(String key, String? value) => _setKv(_db, key, value);
+
+  /// The base currency code (the books' currency), e.g. «USD».
+  Future<String> baseCurrency([DatabaseExecutor? db]) async =>
+      (await _kv(db ?? _db, 'currency_code')) ?? 'USD';
+
+  /// Funds kept in another currency: account id → currency code.
+  Future<Map<int, String>> foreignFunds([DatabaseExecutor? db]) async {
+    final ex = db ?? _db;
+    final base = await baseCurrency(ex);
+    final rows = await ex.query(
+      'acc_funds',
+      columns: ['account_id', 'currency'],
+    );
+    return {
+      for (final r in rows)
+        if ((r['currency'] as String).isNotEmpty && r['currency'] != base)
+          r['account_id'] as int: r['currency'] as String,
+    };
+  }
+
+  /// The balance of a foreign-currency fund in its own currency.
+  Future<int> fxBalanceOf(int accountId, {String? to}) async {
+    final r = await _db.rawQuery(
+      'SELECT COALESCE(SUM(CASE WHEN l.debit > 0 THEN l.fx_amount ELSE -l.fx_amount END), 0) AS b '
+      'FROM acc_lines l JOIN acc_entries e ON e.id = l.entry_id '
+      'WHERE l.account_id = ? AND l.fx_amount IS NOT NULL${to == null ? '' : ' AND e.date <= ?'}',
+      [accountId, if (to != null) to],
+    );
+    return (r.first['b'] as num?)?.toInt() ?? 0;
+  }
 
   static String today() {
     final d = DateTime.now();
@@ -395,7 +510,55 @@ class Ledger {
         'على الحساب قيود؛ يمكن أرشفته عندما يصبح رصيده صفرًا',
       );
     }
-    await _db.delete('acc_accounts', where: 'id = ?', whereArgs: [id]);
+    // An accreditation's «علينا» goes with its «لنا» account.
+    final asPayable = await _db.query(
+      'acc_parties',
+      columns: ['id'],
+      where: 'payable_account_id = ?',
+      whereArgs: [id],
+    );
+    if (asPayable.isNotEmpty) {
+      throw LedgerException(
+        'هذا حساب «علينا» لمعتمد؛ احذف المعتمد من حسابه «لنا»',
+      );
+    }
+    final party = await _db.query(
+      'acc_parties',
+      columns: ['payable_account_id'],
+      where: 'account_id = ?',
+      whereArgs: [id],
+    );
+    final payable =
+        party.isEmpty ? null : party.first['payable_account_id'] as int?;
+    if (payable != null) {
+      final payUsed = await _db.query(
+        'acc_lines',
+        columns: ['id'],
+        where: 'account_id = ?',
+        whereArgs: [payable],
+        limit: 1,
+      );
+      if (payUsed.isNotEmpty) {
+        throw LedgerException(
+          'على حساب «علينا» للمعتمد قيود؛ يمكن أرشفته عندما يصبح رصيده صفرًا',
+        );
+      }
+    }
+    await _db.transaction((txn) async {
+      // Rows of the modules built on the account (fund, party, item).
+      await txn.delete('acc_funds', where: 'account_id = ?', whereArgs: [id]);
+      await txn.delete('acc_parties', where: 'account_id = ?', whereArgs: [id]);
+      await txn.delete('acc_items', where: 'account_id = ?', whereArgs: [id]);
+      await txn.delete(
+        'acc_agency_members',
+        where: 'party_account_id = ?',
+        whereArgs: [id],
+      );
+      if (payable != null) {
+        await txn.delete('acc_accounts', where: 'id = ?', whereArgs: [payable]);
+      }
+      await txn.delete('acc_accounts', where: 'id = ?', whereArgs: [id]);
+    });
   }
 
   // ------------------------------------------------------------- posting
@@ -429,6 +592,12 @@ class Ledger {
     if (memo.isEmpty) throw LedgerException('اكتب بيان القيد');
     if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(draft.date)) {
       throw LedgerException('تاريخ القيد غير صحيح');
+    }
+    final lock = await lockedUntil(txn);
+    if (lock != null && draft.date.compareTo(lock) <= 0) {
+      throw LedgerException(
+        'الفترة حتى $lock مقفلة؛ اختر تاريخًا بعدها أو افتح الإقفال من الإعدادات',
+      );
     }
     final lines = [
       for (final l in draft.lines)
@@ -468,6 +637,20 @@ class Ledger {
         throw LedgerException('«${a.name}» مؤرشف');
       }
     }
+    // A fund in another currency keeps its balance in that currency too:
+    // each of its lines carries the amount in it.
+    final foreign = await foreignFunds(txn);
+    for (final l in lines) {
+      final cur = foreign[l.accountId];
+      if (cur != null && l.fxAmount == null) {
+        throw LedgerException(
+          '«${byId[l.accountId]!.name}» بعملة $cur: اكتب المبلغ بعملة الصندوق',
+        );
+      }
+      if (l.fxAmount != null && l.fxAmount! < 0) {
+        throw LedgerException('المبلغ بعملة الصندوق لا يكون سالبًا');
+      }
+    }
     final next = await txn.rawQuery(
       'SELECT COALESCE(MAX(number), 0) + 1 AS n FROM acc_entries',
     );
@@ -489,6 +672,7 @@ class Ledger {
         'debit': l.debit,
         'credit': l.credit,
         'memo': l.memo,
+        'fx_amount': l.fxAmount,
       });
     }
     final row =
@@ -501,7 +685,8 @@ class Ledger {
   }
 
   /// Cancels [entryId] with a reversing entry (debits and credits swapped)
-  /// dated [date] (default today); the two are linked.
+  /// dated [date] (default today; a closing entry: its own date); the two
+  /// are linked.
   Future<JournalEntry> reverse(int entryId, {String? date, String? memo}) =>
       _db.transaction((txn) async {
         final rows = await txn.query(
@@ -521,12 +706,16 @@ class Ledger {
         for (final g in reverseGuards) {
           await g(txn, JournalEntry.fromRow(rows.first, lines));
         }
+        // A closing is undone on its own date and stays out of the income
+        // statement (so the closed year shows its result once, and the
+        // year can be closed again).
+        final closing = e.kind == EntryKind.closing;
         final rev = await _post(
           txn,
           EntryDraft(
-            date: date ?? today(),
+            date: date ?? (closing ? e.date : today()),
             memo: memo ?? 'إلغاء القيد رقم ${e.number}: ${e.memo}',
-            kind: EntryKind.reversal,
+            kind: closing ? EntryKind.closing : EntryKind.reversal,
             ref: e.ref,
             lines: [for (final l in lines) l.swapped],
           ),
@@ -560,6 +749,7 @@ class Ledger {
           debit: r['debit'] as int,
           credit: r['credit'] as int,
           memo: (r['memo'] as String?) ?? '',
+          fxAmount: r['fx_amount'] as int?,
         ),
     ];
   }
@@ -574,18 +764,52 @@ class Ledger {
     return JournalEntry.fromRow(rows.first, await _lines(_db, id));
   }
 
-  /// Entries newest first, optionally of one account, one kind or a range.
+  /// Entries newest first, optionally of one account, one kind, a range or
+  /// matching [query].
   Future<List<JournalEntry>> entries({
     String? from,
     String? to,
     String? kind,
     int? accountId,
     Set<int>? anyAccount,
+    String? query,
     int limit = 100,
     int offset = 0,
   }) async {
     final where = <String>[];
     final args = <Object?>[];
+    final q = query?.trim() ?? '';
+    if (q.isNotEmpty) {
+      // «#12» is an entry number; a number is an amount (any line, or the
+      // entry total) or a number; any text is looked for in the memos, the
+      // reference and the names of the accounts of the entry.
+      final number = RegExp(r'^#\s*(\d+)$').firstMatch(q);
+      if (number != null) {
+        where.add('e.number = ?');
+        args.add(int.parse(number.group(1)!));
+      } else {
+        final like = '%$q%';
+        final ors = <String>[
+          'e.memo LIKE ?',
+          'COALESCE(e.ref, \'\') LIKE ?',
+          'EXISTS (SELECT 1 FROM acc_lines l JOIN acc_accounts a ON a.id = l.account_id '
+              'WHERE l.entry_id = e.id AND (COALESCE(l.memo, \'\') LIKE ? OR a.name LIKE ?))',
+        ];
+        args.addAll([like, like, like, like]);
+        final cents = parseCents(q);
+        if (cents != null && cents > 0) {
+          ors.add(
+            'EXISTS (SELECT 1 FROM acc_lines l WHERE l.entry_id = e.id AND (l.debit = ? OR l.credit = ?))',
+          );
+          args.addAll([cents, cents]);
+          if (RegExp(r'^\d+$').hasMatch(q)) {
+            ors.add('e.number = ?');
+            args.add(int.parse(q));
+          }
+        }
+        where.add('(${ors.join(' OR ')})');
+      }
+    }
     if (from != null) {
       where.add('e.date >= ?');
       args.add(from);
@@ -624,9 +848,19 @@ class Ledger {
 
   /// Debit minus credit per postable account, up to [to] (inclusive) and
   /// from [from] when given.
-  Future<Map<int, int>> balances({String? from, String? to}) async {
+  Future<Map<int, int>> balances({
+    String? from,
+    String? to,
+    Set<String> excludeKinds = const {},
+  }) async {
     final where = <String>[];
     final args = <Object?>[];
+    if (excludeKinds.isNotEmpty) {
+      where.add(
+        'e.kind NOT IN (${List.filled(excludeKinds.length, '?').join(',')})',
+      );
+      args.addAll(excludeKinds);
+    }
     if (from != null) {
       where.add('e.date >= ?');
       args.add(from);
@@ -685,17 +919,25 @@ class Ledger {
       args.add(to);
     }
     final rows = await _db.rawQuery(
-      'SELECT e.id, e.number, e.date, e.memo, e.kind, e.reversed_by_id, l.debit, l.credit, l.memo AS lmemo '
+      'SELECT e.id, e.number, e.date, e.memo, e.kind, e.reversed_by_id, l.debit, l.credit, l.memo AS lmemo, l.fx_amount '
       'FROM acc_lines l JOIN acc_entries e ON e.id = l.entry_id WHERE ${where.join(' AND ')} '
       'ORDER BY e.date, e.number, l.id',
       args,
     );
     var running = opening;
+    final foreign = (await foreignFunds()).containsKey(accountId);
+    var fxRunning =
+        foreign && from != null
+            ? await fxBalanceOf(accountId, to: _dayBefore(from))
+            : 0;
     final out = <StatementLine>[];
     for (final r in rows) {
       final d = r['debit'] as int;
       final c = r['credit'] as int;
       running += d - c;
+      final fxRaw = r['fx_amount'] as int?;
+      final fx = fxRaw == null ? null : (d > 0 ? fxRaw : -fxRaw);
+      if (fx != null) fxRunning += fx;
       out.add(
         StatementLine(
           entryId: r['id'] as int,
@@ -708,10 +950,17 @@ class Ledger {
           balance: running,
           lineMemo: (r['lmemo'] as String?) ?? '',
           reversed: r['reversed_by_id'] != null,
+          fx: fx,
+          fxBalance: foreign ? fxRunning : null,
         ),
       );
     }
     return (opening: opening, lines: out);
+  }
+
+  static String _dayBefore(String iso) {
+    final d = DateTime.parse(iso).subtract(const Duration(days: 1));
+    return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
   }
 
   static String _fmt(int cents) {

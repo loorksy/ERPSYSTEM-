@@ -3,10 +3,15 @@
 
 import 'package:flutter/material.dart';
 
+import '../accounting/currencies.dart';
+import '../accounting/ledger.dart';
 import '../app_services.dart';
 import '../services/user_sheet_tools.dart';
 import '../version.dart';
 import 'erp_theme.dart';
+import 'app_lock_page.dart';
+import 'books/closing_page.dart';
+import 'books/forms.dart';
 import 'columns_card.dart';
 import 'erp_widgets.dart';
 import 'help.dart';
@@ -29,6 +34,9 @@ class _SettingsPageState extends State<SettingsPage> {
   /// Second adjustments system (3.3.0); null while loading.
   bool? _columnSystem;
 
+  /// The books' currency of this workspace (1.1); null while loading.
+  String? _currency;
+
   @override
   void initState() {
     super.initState();
@@ -37,11 +45,13 @@ class _SettingsPageState extends State<SettingsPage> {
       final enabled = await services.syncWorker.isEnabled();
       final rounding = await services.userTools.defaultMode();
       final column = await services.adjustments.columnSystem();
+      final currency = await services.ledger.baseCurrency();
       if (mounted) {
         setState(() {
           _syncEnabled = enabled;
           _rounding = rounding;
           _columnSystem = column;
+          _currency = currency;
         });
       }
     });
@@ -179,6 +189,41 @@ class _SettingsPageState extends State<SettingsPage> {
           : 'التسويات: تعديل عمود الراتب',
       ToastType.success,
     );
+  }
+
+  /// The currency the books of this workspace are kept in (a label: the
+  /// amounts are not converted).
+  Future<void> _pickCurrency() async {
+    final services = AppScope.read(context);
+    final current = _currency ?? 'USD';
+    final picked = await pickCurrency(
+      context,
+      selected: current,
+      title: 'عملة الدفاتر',
+    );
+    if (picked == null || picked == current || !mounted) return;
+    final ok = await confirmDialog(
+      context,
+      icon: Icons.payments_outlined,
+      title: 'عملة الدفاتر: ${currencyLabel(picked)}؟',
+      body:
+          'تتغير التسمية فقط: المبالغ المسجلة لا تُحوَّل. اختر العملة التي تكتب بها المبالغ فعلًا. للتعامل بعملة أخرى أضف صندوقًا بتلك العملة.',
+      confirmLabel: 'تغيير',
+    );
+    if (!ok || !mounted) return;
+    try {
+      await services.books.setBaseCurrency(picked);
+      services.booksChanged();
+      if (!mounted) return;
+      setState(() => _currency = picked);
+      showToast(
+        context,
+        'عملة الدفاتر: ${currencyLabel(picked)}',
+        ToastType.success,
+      );
+    } on LedgerException catch (e) {
+      if (mounted) showToast(context, e.message, ToastType.error);
+    }
   }
 
   /// `aboutSheet`.
@@ -333,6 +378,64 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 trailing: const RowChevron(),
                 onTap: _columnSystem == null ? null : _pickAdjustmentsSystem,
+              ),
+            ],
+          ),
+        ),
+        section(
+          'المحاسبة',
+          GroupList(
+            children: [
+              ListRow(
+                title: 'عملة الدفاتر',
+                leading: IconChip(Icons.payments_outlined),
+                subtitle: Text(
+                  _currency == null ? '…' : currencyLabel(_currency!),
+                ),
+                trailing: const RowChevron(),
+                onTap: _currency == null ? null : _pickCurrency,
+              ),
+              ListRow(
+                title: 'إقفال السنة والفترات',
+                leading: IconChip(Icons.lock_clock_outlined),
+                subtitle: const Text(
+                  'نقل الأرباح إلى الأرباح المحتجزة وقفل التواريخ القديمة',
+                ),
+                trailing: const RowChevron(),
+                onTap:
+                    () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ClosingPage(),
+                      ),
+                    ),
+              ),
+            ],
+          ),
+        ),
+        section(
+          'الأمان',
+          GroupList(
+            children: [
+              ListenableBuilder(
+                listenable: services.host.lock,
+                builder:
+                    (context, _) => ListRow(
+                      title: 'قفل التطبيق',
+                      leading: IconChip(Icons.lock_outline),
+                      subtitle: Text(
+                        services.host.lock.enabled
+                            ? 'مفعّل${services.host.lock.biometric ? ' · بالبصمة' : ''}'
+                            : 'رمز PIN أو البصمة عند فتح التطبيق',
+                      ),
+                      trailing: const RowChevron(),
+                      onTap:
+                          () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder:
+                                  (_) => AppLockPage(lock: services.host.lock),
+                            ),
+                          ),
+                    ),
               ),
             ],
           ),

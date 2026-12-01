@@ -3,11 +3,18 @@
 
 import 'package:flutter/material.dart';
 
+import '../../accounting/books.dart';
 import '../../accounting/chart.dart';
+import '../../accounting/currencies.dart';
+import '../../accounting/cycle_posting.dart';
 import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
 import '../../accounting/parties.dart';
 import '../../app_services.dart';
+import '../../services/report_docs.dart';
+import '../../data/file_import.dart';
+import '../../google/sheets_client.dart';
+import '../spreadsheet_link.dart';
 import '../erp_theme.dart';
 import '../erp_widgets.dart';
 import '../help.dart';
@@ -170,8 +177,7 @@ Future<void> showSettleBucketsSheet(BuildContext context, Party p) async {
       ),
     ),
   );
-  c.dispose();
-  memo.dispose();
+  disposeLater([c, memo]);
 }
 
 List<HelpItem> partiesHelp(PartyKind k) => [
@@ -390,10 +396,10 @@ class PartyPage extends StatelessWidget {
       final p = d.party;
       if (p == null) return const [];
       return [
-        PdfButton(
+        ExportButton(
           name: 'كشف ${p.name}',
-          build:
-              (pdf, s) => pdf.statement(
+          doc:
+              (s) async => ReportDocs.statement(
                 workspace: s.workspace.name,
                 account: p.account,
                 from: null,
@@ -592,6 +598,13 @@ class PartyPage extends StatelessWidget {
                 onTap:
                     () => openPage(context, StatementPage(account: p.account)),
               ),
+            if (p.kind == PartyKind.subAgency)
+              HubRow(
+                icon: Icons.groups_outlined,
+                title: 'أعضاء الوكالة',
+                subtitle: 'لكل دورة من ورقتها في جدول الإدارة',
+                onTap: () => openPage(context, AgencyMembersPage(party: p)),
+              ),
             HubRow(
               icon:
                   p.account.archived
@@ -626,6 +639,103 @@ class PartyPage extends StatelessWidget {
   );
 }
 
+// ------------------------------------------------------- agency members
+
+/// «أعضاء الوكالة»: the members of a sub-agency in each cycle (saved when
+/// the cycle's agency sheets are read from Google in «ترحيل الدورة»).
+class AgencyMembersPage extends StatefulWidget {
+  const AgencyMembersPage({super.key, required this.party});
+  final Party party;
+  @override
+  State<AgencyMembersPage> createState() => _AgencyMembersPageState();
+}
+
+class _AgencyMembersPageState extends State<AgencyMembersPage> {
+  int? _cycle;
+  String _q = '';
+
+  @override
+  Widget build(BuildContext context) => BooksPage(
+    title: 'أعضاء ${widget.party.name}',
+    help: const [
+      HelpItem(
+        '',
+        'أعضاء الوكالة الفرعية في كل دورة: رقم المستخدم والاسم وعمود W من ورقتها في جدول الإدارة. يُحفظون عند «من Google» في ترحيل الدورة.',
+      ),
+    ],
+    load: (s) => s.cyclePosting.agencyMembers(widget.party.account.id),
+    build: (context, data, reload) {
+      final all = data as List<AgencyMember>;
+      final cycles = <int, String>{
+        for (final m in all) m.cycleId!: m.cycle ?? '',
+      };
+      final cycle = _cycle ?? cycles.keys.firstOrNull;
+      final q = _q.trim();
+      final shown = [
+        for (final m in all)
+          if (m.cycleId == cycle &&
+              (q.isEmpty || m.id.contains(q) || m.name.contains(q)))
+            m,
+      ];
+      final total = shown.fold(0, (n, m) => n + m.w);
+      if (all.isEmpty) {
+        return [
+          const EmptyState(
+            icon: Icons.groups_outlined,
+            title: 'لا أعضاء محفوظون',
+            message:
+                'افتح «ترحيل الدورة» لدورة واضغط «من Google» في حصص الوكالات: تُقرأ ورقة الوكالة ويُحفظ أعضاؤها.',
+          ),
+        ];
+      }
+      return [
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: [
+              for (final e in cycles.entries)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: FilterPill(
+                    label: e.value,
+                    count: '',
+                    selected: e.key == cycle,
+                    onTap: () => setState(() => _cycle = e.key),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        gap,
+        FigsRow(
+          figs: [
+            ('${shown.length}', 'عضو', null),
+            (formatCentsShort(total), 'مجموع W', Tw.accentInk),
+          ],
+        ),
+        gap,
+        SheetSearch(
+          hint: 'ابحث برقم المستخدم أو الاسم',
+          onChanged: (v) => setState(() => _q = v),
+        ),
+        gap,
+        GroupList(
+          children: [
+            for (final m in shown.take(500))
+              ListRow(
+                title: m.name.isEmpty ? m.id : m.name,
+                leading: IconChip(Icons.person_outline),
+                subtitle: Text(m.id),
+                trailing: Money(m.w),
+              ),
+          ],
+        ),
+      ];
+    },
+  );
+}
+
 // ------------------------------------------------------------- op sheet
 
 Future<void> showPartyOpSheet(BuildContext context, Party party, PartyOp op) =>
@@ -644,12 +754,20 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
   final _pct = TextEditingController();
   final _memo = TextEditingController();
   final _cycle = TextEditingController();
+  final _rate = TextEditingController();
   String _date = Ledger.today();
-  Account? _fund;
+  String _base = 'USD';
+  FundInfo? _fund;
   Account? _counter;
   Account? _target;
   bool _payNow = false;
   bool _busy = false;
+
+  /// The operations that take an amount in a foreign fund's currency.
+  bool get _fxOp =>
+      op == PartyOp.receive || op == PartyOp.returned || op == PartyOp.pay;
+
+  bool get _foreign => _usesFund && _fxOp && (_fund?.foreign ?? false);
 
   /// «خصم كامل» 0 / «مخصص» 1 / «تأجيل» 2; −1 not chosen yet.
   int _offsetMode = -1;
@@ -673,6 +791,11 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
   /// The part of the amount the offset can take.
   int get _offsetBase {
     final a = AmountField.cents(_amount) ?? 0;
+    if (_foreign) {
+      // The amount is in the fund's currency: the offset is in the books'.
+      final r = parseRate(_rate.text);
+      return r == null ? 0 : (a / r).round();
+    }
     if (op == PartyOp.salary) {
       return a - percentOf(a, parsePercentBp(_pct.text) ?? 0);
     }
@@ -714,11 +837,13 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
 
   Future<void> _init() async {
     final s = AppScope.read(context);
-    final funds = await s.books.funds();
+    final fund = await defaultFund(s, foreign: false);
     final main = await s.ledger.byRole(Roles.mainFund);
+    final base = await s.ledger.baseCurrency();
     if (!mounted) return;
     setState(() {
-      _fund = funds.isEmpty ? null : funds.first.account;
+      _fund = fund;
+      _base = base;
       if (op == PartyOp.debtToUs || op == PartyOp.debtToThem) _counter = main;
     });
   }
@@ -730,20 +855,19 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
     _memo.dispose();
     _cycle.dispose();
     _offsetCtrl.dispose();
+    _rate.dispose();
     super.dispose();
   }
 
   Future<void> _pickFund() async {
-    final s = AppScope.read(context);
-    final ids = {for (final f in await s.books.funds()) f.account.id};
-    if (!mounted) return;
-    final a = await pickAccount(
+    final a = await pickFund(
       context,
-      title: 'الصندوق',
-      selectedId: _fund?.id,
-      where: (a) => ids.contains(a.id),
+      selectedId: _fund?.account.id,
+      foreign: _fxOp,
     );
-    if (a != null) setState(() => _fund = a);
+    if (a == null || !mounted) return;
+    final info = await AppScope.read(context).books.fundInfo(a.id);
+    if (mounted) setState(() => _fund = info);
   }
 
   String get _counterTitle => switch (op) {
@@ -828,6 +952,11 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
       showToast(context, 'اختر الطرف المحوَّل إليه', ToastType.warning);
       return;
     }
+    final rate = parseRate(_rate.text);
+    if (_foreign && op != PartyOp.pay && rate == null) {
+      showToast(context, 'اكتب سعر الصرف', ToastType.warning);
+      return;
+    }
     final offset = _offset;
     if (_asksOffset && offset == null) {
       showToast(context, Parties.offsetRequired, ToastType.warning);
@@ -842,7 +971,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
         PartyOp.salary => p.salaryWithBrokerage(
           id,
           amount,
-          fundId: _fund!.id,
+          fundId: _fund!.account.id,
           brokerageBp: bp,
           offset: offset,
           memo: memo,
@@ -876,24 +1005,26 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
         PartyOp.receive => p.receive(
           id,
           amount,
-          fundId: _fund!.id,
+          fundId: _fund!.account.id,
           offset: offset,
           memo: memo,
           date: _date,
+          rate: _foreign ? rate : null,
         ),
         PartyOp.returned => p.receive(
           id,
           amount,
-          fundId: _fund!.id,
+          fundId: _fund!.account.id,
           offset: offset,
           memo: memo,
           date: _date,
           returned: true,
+          rate: _foreign ? rate : null,
         ),
         PartyOp.pay => p.pay(
           id,
           amount,
-          fundId: _fund!.id,
+          fundId: _fund!.account.id,
           memo: memo,
           date: _date,
         ),
@@ -908,7 +1039,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
         PartyOp.reward => p.reward(
           id,
           amount,
-          fundId: _payNow ? _fund?.id : null,
+          fundId: _payNow ? _fund?.account.id : null,
           memo: memo,
           date: _date,
         ),
@@ -934,7 +1065,11 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SheetLabel(
-            op == PartyOp.share ? 'المبلغ (عمود W)' : 'المبلغ',
+            op == PartyOp.share
+                ? 'المبلغ (عمود W)'
+                : (_foreign
+                    ? 'المبلغ بـ${currencyName(_fund!.currency)}'
+                    : 'المبلغ'),
             first: true,
           ),
           AmountField(
@@ -942,6 +1077,15 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
             autofocus: true,
             onChanged: (_) => setState(() {}),
           ),
+          if (_foreign)
+            FxFields(
+              fund: _fund!,
+              base: _base,
+              inflow: op != PartyOp.pay,
+              rate: _rate,
+              amount: AmountField.cents(_amount),
+              onChanged: () => setState(() {}),
+            ),
           if (_usesPct) ...[
             SheetLabel(switch (op) {
               PartyOp.salary => 'نسبة الوساطة ٪',
@@ -1006,7 +1150,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
                       ? 'من الصندوق'
                       : (op == PartyOp.reward ? 'من الصندوق' : 'إلى الصندوق'),
                   PickerValue(
-                    text: _fund?.name ?? 'اختر',
+                    text: _fund?.account.name ?? 'اختر',
                     placeholder: _fund == null,
                     onTap: _pickFund,
                   ),
@@ -1264,32 +1408,128 @@ class _ImportSheetState extends State<_ImportSheet> {
   String _date = Ledger.today();
   bool _busy = false;
 
+  /// 0 paste, 1 a file (Excel / CSV), 2 a Google sheet link.
+  int _source = 0;
+
+  /// Rows read from a file or a sheet, and where from.
+  List<ImportRow>? _table;
+  String _from = '';
+
   @override
   void dispose() {
     _text.dispose();
     super.dispose();
   }
 
+  List<ImportRow> get _rows =>
+      _source == 0 ? Parties.parsePasted(_text.text) : (_table ?? const []);
+
+  Future<void> _pickFile() async {
+    try {
+      final f = await pickSpreadsheetFile();
+      if (f == null || !mounted) return;
+      var name = f.sheetNames.isEmpty ? null : f.sheetNames.first;
+      if (f.sheetNames.length > 1) {
+        name = await _pickSheet(f.sheetNames);
+        if (name == null) return;
+      }
+      setState(() {
+        _table = Parties.parseTable(f.rowsOf(name));
+        _from = f.sheetNames.length > 1 ? '${f.fileName} · $name' : f.fileName;
+      });
+    } catch (e) {
+      if (mounted) showToast(context, '$e', ToastType.error);
+    }
+  }
+
+  Future<String?> _pickSheet(List<String> names) => showAppSheet<String>(
+    context,
+    (ctx) => AppSheet(
+      title: 'الورقة',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final n in names)
+            ChoiceTile(
+              icon: Icons.grid_on_outlined,
+              label: n,
+              onTap: () => Navigator.pop(ctx, n),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Future<void> _pickLink() async {
+    final s = AppScope.read(context);
+    if (!s.auth.isConnected) {
+      showToast(
+        context,
+        'اربط حساب Google من الإعدادات أولًا',
+        ToastType.warning,
+      );
+      return;
+    }
+    final file = await askSpreadsheetLink(context, s.sheets);
+    if (file == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final meta = await withSheetsRetry(
+        () => s.sheets.getSpreadsheet(file.id),
+      );
+      final names = [for (final x in meta.sheets) x.title];
+      if (!mounted) return;
+      var name = names.isEmpty ? null : names.first;
+      if (names.length > 1) {
+        name = await _pickSheet(names);
+        if (name == null) return;
+      }
+      final rows =
+          name == null
+              ? <List<String>>[]
+              : await withSheetsRetry(
+                () => s.sheets.valuesGet(
+                  file.id,
+                  "'${name!.replaceAll("'", "''")}'!A:D",
+                ),
+              );
+      if (!mounted) return;
+      setState(() {
+        _table = Parties.parseTable(rows);
+        _from = '${file.name} · $name';
+      });
+    } catch (e) {
+      if (mounted) showToast(context, 'تعذر قراءة الورقة: $e', ToastType.error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final rows = Parties.parseLines(_text.text);
-    final total = rows.fold(0, (n, r) => n + r.$2);
+    final rows = _rows;
+    final ok = [
+      for (final r in rows)
+        if (r.valid) r,
+    ];
+    final bad = rows.length - ok.length;
+    final total = ok.fold(0, (n, r) => n + r.amount);
     return AppSheet(
       title: 'رفع أرصدة ${widget.kind.plural}',
       footer: ErpButton(
-        label: rows.isEmpty ? 'تسجيل' : 'تسجيل ${rows.length} رصيدًا',
+        label: ok.isEmpty ? 'تسجيل' : 'تسجيل ${ok.length} رصيدًا',
         icon: Icons.check,
         loading: _busy,
         onPressed:
-            rows.isEmpty
+            ok.isEmpty
                 ? null
                 : () async {
                   setState(() => _busy = true);
-                  final ok = await runPosting(
+                  final done = await runPosting(
                     context,
-                    (s) => s.parties.importBalances(
+                    (s) => s.parties.importRows(
                       widget.kind,
-                      rows,
+                      ok,
                       toUs: _toUs,
                       date: _date,
                     ),
@@ -1297,45 +1537,92 @@ class _ImportSheetState extends State<_ImportSheet> {
                   );
                   if (!context.mounted) return;
                   setState(() => _busy = false);
-                  if (ok) Navigator.pop(context);
+                  if (done) Navigator.pop(context);
                 },
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SheetLabel('سطر لكل طرف: الاسم ثم المبلغ', first: true),
-          TextField(
-            controller: _text,
-            minLines: 5,
-            maxLines: 10,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              hintText: 'أحمد\t1200\nمكتب النور\t350.5',
-              filled: true,
-              fillColor: Tw.surface2,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(13),
-                borderSide: BorderSide.none,
-              ),
-            ),
+          SegmentedChoice(
+            options: const ['لصق', 'ملف Excel', 'رابط Google'],
+            selected: _source,
+            onChanged:
+                (i) => setState(() {
+                  _source = i;
+                  _table = null;
+                  _from = '';
+                }),
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: ErpButton(
-                  label: 'لصق',
-                  icon: Icons.content_paste,
-                  kind: ErpButtonKind.indigoSoft,
-                  height: 40,
-                  onPressed: () async {
-                    final t = await pasteText();
-                    if (t != null) setState(() => _text.text = t);
-                  },
+          if (_source == 0) ...[
+            const SheetLabel('سطر لكل طرف: الاسم ثم المبلغ'),
+            TextField(
+              controller: _text,
+              minLines: 5,
+              maxLines: 10,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'أحمد\t1200\nمكتب النور\t350.5',
+                filled: true,
+                fillColor: Tw.surface2,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(13),
+                  borderSide: BorderSide.none,
                 ),
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 8),
+            ErpButton(
+              label: 'لصق',
+              icon: Icons.content_paste,
+              kind: ErpButtonKind.indigoSoft,
+              height: 40,
+              onPressed: () async {
+                final t = await pasteText();
+                if (t != null) setState(() => _text.text = t);
+              },
+            ),
+          ] else ...[
+            const SizedBox(height: 12),
+            ErpButton(
+              label:
+                  _source == 1
+                      ? 'اختر ملف Excel أو CSV'
+                      : 'لصق رابط Google Sheet',
+              icon:
+                  _source == 1
+                      ? Icons.upload_file_outlined
+                      : Icons.link_outlined,
+              kind: ErpButtonKind.indigoSoft,
+              height: 42,
+              loading: _busy && _table == null,
+              onPressed: _source == 1 ? _pickFile : _pickLink,
+            ),
+            if (_from.isNotEmpty) Caption(_from),
+            const Caption(
+              'الأعمدة كما في الويب: A الكود، B الاسم، C المبلغ (الصف الأول عناوين). أو عمودان: الاسم والمبلغ.',
+            ),
+          ],
+          if (rows.isNotEmpty) ...[
+            const SheetLabel('المعاينة'),
+            FormRows(
+              children: [
+                for (final r in rows.take(8))
+                  FormRow(
+                    [
+                      if (r.code.isNotEmpty) r.code,
+                      if (r.name.isNotEmpty) r.name,
+                    ].join(' · '),
+                    r.valid
+                        ? Money(r.amount, size: 14)
+                        : Text(
+                          r.error ?? '',
+                          style: TextStyle(color: Tw.danger, fontSize: 13),
+                        ),
+                  ),
+              ],
+            ),
+            if (rows.length > 8) Caption('… و${rows.length - 8} صفًا آخر'),
+          ],
           const SheetLabel('المبالغ'),
           SegmentedChoice(
             options: const ['علينا لهم', 'لنا عندهم'],
@@ -1354,13 +1641,10 @@ class _ImportSheetState extends State<_ImportSheet> {
               ),
             ],
           ),
-          if (rows.isNotEmpty)
+          if (ok.isNotEmpty)
             Caption(
-              '${rows.length} سطرًا بمجموع ${formatCents(total)}. الأسماء غير الموجودة تُضاف، ويُسجَّل قيد افتتاحي واحد.',
+              '${ok.length} رصيدًا بمجموع ${formatCents(total)}${bad > 0 ? '، و$bad صفًا غير صالح لن يُسجَّل' : ''}. يُطابَق الطرف بالكود ثم بالاسم، ويُضاف غير الموجود، ويُسجَّل قيد افتتاحي واحد.',
             ),
-          const Caption(
-            'يمكن النسخ من Excel أو Google Sheets مباشرة (عمودا الاسم والمبلغ).',
-          ),
         ],
       ),
     );

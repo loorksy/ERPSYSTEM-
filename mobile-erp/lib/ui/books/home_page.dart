@@ -7,6 +7,7 @@ import '../../accounting/money.dart';
 import '../../accounting/parties.dart';
 import '../../accounting/reports.dart';
 import '../../app_services.dart';
+import '../../data/app_database.dart';
 import '../adjustments_page.dart';
 import '../backup_page.dart';
 import '../erp_theme.dart';
@@ -20,6 +21,8 @@ import 'accounts_page.dart';
 import 'books_kit.dart';
 import 'cycle_posting_page.dart';
 import 'debts_page.dart';
+import 'deferred_page.dart';
+import 'closing_page.dart';
 import 'forms.dart';
 import 'funds_page.dart';
 import 'journal_page.dart';
@@ -31,7 +34,7 @@ import 'reports_pages.dart';
 const homeHelp = [
   HelpItem(
     '',
-    'اللوحة الرئيسية: النقدية في كل الصناديق، وما لك عند الآخرين وما عليك، وأرباح الشهر، وآخر القيود.',
+    'اللوحة الرئيسية: النقدية في كل الصناديق، وما لك عند الآخرين وما عليك، وأرباح الشهر، ومطلوب الدفع والمخزون ورصيد المؤجل، وربح الدورة المختارة، وآخر القيود.',
   ),
   HelpItem('', 'كل الأرقام من دفتر القيود مباشرة، فهي نفسها في التقارير.'),
   HelpItem(
@@ -40,11 +43,19 @@ const homeHelp = [
   ),
 ];
 
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  /// The cycle of the «الدورة» card (null = the latest).
+  int? _cycleId;
 
   @override
   Widget build(BuildContext context) => BooksPage(
+    key: ValueKey(_cycleId),
     title: 'الرئيسية',
     help: homeHelp,
     fab:
@@ -54,9 +65,31 @@ class HomePage extends StatelessWidget {
           icon: const Icon(Icons.add),
           label: const Text('صادر / وارد'),
         ),
-    load: (s) => s.reports.dashboard(),
+    load: (s) async {
+      final cycles = await s.db.listCycles();
+      final cycle =
+          cycles.where((c) => c.id == _cycleId).firstOrNull ??
+          cycles.firstOrNull;
+      return (
+        d: await s.reports.dashboard(),
+        cycles: cycles,
+        cycle: cycle,
+        cycleProfit: cycle == null ? 0 : await s.reports.cycleProfit(cycle.id),
+        cycleDeferred:
+            cycle == null ? 0 : await s.reports.cycleDeferred(cycle.id),
+      );
+    },
     build: (context, data, reload) {
-      final d = data as Dashboard;
+      final x =
+          data
+              as ({
+                Dashboard d,
+                List<Cycle> cycles,
+                Cycle? cycle,
+                int cycleProfit,
+                int cycleDeferred,
+              });
+      final d = x.d;
       final net = d.monthNet;
       return [
         Container(
@@ -152,6 +185,85 @@ class HomePage extends StatelessWidget {
           ),
         ),
         gap,
+        Row(
+          children: [
+            _DashTile(
+              label: 'مطلوب دفع',
+              value: d.paymentDue,
+              danger: d.paymentDue > 0,
+              onTap: () => openPage(context, const PaymentDuePage()),
+            ),
+            const SizedBox(width: 8),
+            _DashTile(
+              label: 'المخزون',
+              value: d.stockValue,
+              onTap: () => openPage(context, const ShippingPage()),
+            ),
+            const SizedBox(width: 8),
+            _DashTile(
+              label: 'رصيد المؤجل',
+              value: d.deferred,
+              onTap: () => openPage(context, const DeferredPage()),
+            ),
+          ],
+        ),
+        if (x.cycle != null) ...[
+          gap,
+          SectionLabel(
+            'الدورة',
+            trailing: PickerValue(
+              text:
+                  x.cycle!.name.isEmpty
+                      ? 'دورة #${x.cycle!.id}'
+                      : x.cycle!.name,
+              onTap: () async {
+                final c = await showAppSheet<Cycle>(
+                  context,
+                  (ctx) => AppSheet(
+                    title: 'الدورة',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final c in x.cycles)
+                          ChoiceTile(
+                            icon:
+                                c.id == x.cycle!.id
+                                    ? Icons.check
+                                    : Icons.calendar_today_outlined,
+                            label: c.name.isEmpty ? 'دورة #${c.id}' : c.name,
+                            selected: c.id == x.cycle!.id,
+                            onTap: () => Navigator.pop(ctx, c),
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+                if (c != null) setState(() => _cycleId = c.id);
+              },
+            ),
+          ),
+          InkWell(
+            borderRadius: BorderRadius.circular(Ds.radius),
+            onTap:
+                () => openPage(context, CyclePostingPage(cycleId: x.cycle!.id)),
+            child: FigsRow(
+              figs: [
+                (
+                  formatCentsShort(x.cycleProfit),
+                  'ربح الدورة المرحّل',
+                  x.cycleProfit < 0 ? Tw.danger : Tw.accentInk,
+                ),
+                (formatCentsShort(x.cycleDeferred), 'مؤجل الدورة', null),
+                (
+                  '${x.cycle!.agentCount > 0 ? x.cycle!.agentCount - 1 : 0}',
+                  'صف في جدول الوكيل',
+                  null,
+                ),
+              ],
+            ),
+          ),
+        ],
+        gap,
         SectionLabel(
           'آخر القيود',
           trailing: TextButton(
@@ -176,6 +288,60 @@ class HomePage extends StatelessWidget {
           GroupList(children: [for (final e in d.recent) EntryRow(entry: e)]),
       ];
     },
+  );
+}
+
+/// A small tappable figure of the home screen.
+class _DashTile extends StatelessWidget {
+  const _DashTile({
+    required this.label,
+    required this.value,
+    required this.onTap,
+    this.danger = false,
+  });
+  final String label;
+  final int value;
+  final VoidCallback onTap;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+    child: Material(
+      color: Tw.surface,
+      borderRadius: BorderRadius.circular(Ds.radius),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(Ds.radius),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          child: Column(
+            children: [
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  formatCentsShort(value),
+                  textDirection: TextDirection.ltr,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                    color: danger ? Tw.danger : Tw.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.5, color: Tw.ink2),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
   );
 }
 
@@ -365,6 +531,12 @@ class OperationsHub extends StatelessWidget {
             subtitle: 'رواتب الوكيل، جدول الإدارة، حصص الوكالات',
             onTap: () => openPage(context, const CyclesPostingList()),
           ),
+          HubRow(
+            icon: Icons.schedule_outlined,
+            title: 'رصيد المؤجل',
+            subtitle: 'رواتب الأعضاء غير المدققين، الدمج والتعديلات',
+            onTap: () => openPage(context, const DeferredPage()),
+          ),
         ],
       ),
       (
@@ -381,6 +553,12 @@ class OperationsHub extends StatelessWidget {
             title: 'الأرصدة الافتتاحية',
             subtitle: 'بداية الدفاتر',
             onTap: () => openPage(context, const OpeningBalancesPage()),
+          ),
+          HubRow(
+            icon: Icons.lock_clock_outlined,
+            title: 'إقفال السنة والفترات',
+            subtitle: 'الأرباح إلى الأرباح المحتجزة وقفل التواريخ',
+            onTap: () => openPage(context, const ClosingPage()),
           ),
         ],
       ),
@@ -427,6 +605,17 @@ class ReportsHub extends StatelessWidget {
             icon: Icons.balance,
             title: 'ميزان المراجعة',
             onTap: () => openPage(context, const TrialBalancePage()),
+          ),
+        ],
+      ),
+      (
+        'التقارير والتصدير',
+        [
+          HubRow(
+            icon: Icons.ios_share,
+            title: 'مركز التقارير',
+            subtitle: 'الشامل، المطابقة، القوائم، الحركات، الدورة — PDF وExcel',
+            onTap: () => openPage(context, const ReportsCenterPage()),
           ),
         ],
       ),

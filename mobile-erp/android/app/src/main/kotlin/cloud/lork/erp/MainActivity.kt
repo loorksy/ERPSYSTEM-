@@ -1,5 +1,7 @@
 package cloud.lork.erp
 
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 
-class MainActivity : FlutterActivity()
+// FlutterFragmentActivity: the fingerprint prompt of «قفل التطبيق»
+// (local_auth) needs a FragmentActivity.
+class MainActivity : FlutterFragmentActivity()

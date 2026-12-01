@@ -35,3 +35,7 @@ kotlin {
     compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
 }
 flutter { source = "../.." }
+dependencies {
+    // The AppCompat themes of styles.xml (fingerprint prompt, local_auth).
+    implementation("androidx.appcompat:appcompat:1.7.0")
+}

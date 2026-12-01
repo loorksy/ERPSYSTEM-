@@ -7,7 +7,9 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'app_services.dart';
 import 'background/audit_worker.dart';
+import 'services/app_lock.dart';
 import 'ui/erp_theme.dart';
+import 'ui/lock_screen.dart';
 import 'ui/shell.dart';
 
 Future<void> main() async {
@@ -43,6 +45,17 @@ class _AuditApplicationState extends State<AuditApplication>
   @override
   void didChangePlatformBrightness() => setState(() {});
 
+  AppHost? _ready;
+
+  /// «قفل التطبيق»: locks again after the chosen time in the background.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final lock = _ready?.lock;
+    if (lock == null) return;
+    if (state == AppLifecycleState.paused) lock.paused();
+    if (state == AppLifecycleState.resumed) lock.resumed();
+  }
+
   /// Applies the palette of Settings ← المظهر. Every screen reads its
   /// colours from [Tw], so after a change every element is rebuilt once
   /// (without losing the open screens or their state).
@@ -73,8 +86,13 @@ class _AuditApplicationState extends State<AuditApplication>
     });
   }
 
-  MaterialApp _app(Widget home) => MaterialApp(
+  MaterialApp _app(Widget home, {AppLock? lock}) => MaterialApp(
     title: 'LorkERP',
+    builder:
+        lock == null
+            ? null
+            : (context, child) =>
+                LockGate(lock: lock, child: child ?? const SizedBox()),
     debugShowCheckedModeBanner: false,
     locale: const Locale('ar'),
     supportedLocales: const [Locale('ar')],
@@ -104,6 +122,7 @@ class _AuditApplicationState extends State<AuditApplication>
           const Scaffold(body: Center(child: CircularProgressIndicator())),
         );
       }
+      _ready = host;
       return ListenableBuilder(
         listenable: host,
         builder: (context, _) {
@@ -116,7 +135,10 @@ class _AuditApplicationState extends State<AuditApplication>
             services: services,
             child: KeyedSubtree(
               key: ValueKey('${services.workspace.id}:${host.epoch}'),
-              child: _app(AppShell(initialTab: host.initialTab)),
+              child: _app(
+                AppShell(initialTab: host.initialTab),
+                lock: host.lock,
+              ),
             ),
           );
         },

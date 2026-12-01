@@ -148,6 +148,51 @@ void main() {
         fake as SheetsApi,
       );
       expect(t, {'وكالة النجوم': 4250, 'وكالة القمر': 1000});
+      // The members are kept per agency and cycle.
+      final sheets = await CyclePosting.agencySheets(
+        (await db.getCycleInfo(id))!,
+        fake as SheetsApi,
+      );
+      final stars = await parties.add(PartyKind.subAgency, 'وكالة النجوم');
+      await posting.saveAgencyMembers(id, stars.account.id, [
+        ...sheets.first.members,
+        const AgencyMember('1', 'x', 100),
+      ]);
+      final m = await posting.agencyMembers(stars.account.id);
+      expect(m.length, 2);
+      expect(m.firstWhere((x) => x.id == '1').w, 4000 + 100);
+      expect(m.first.cycle, 'G');
+      // Read again: replaced, not added.
+      await posting.saveAgencyMembers(
+        id,
+        stars.account.id,
+        sheets.first.members,
+      );
+      expect(
+        (await posting.agencyMembers(stars.account.id, cycleId: id)).length,
+        2,
+      );
     },
   );
+
+  test('a sub-agency share takes the percentage of the cycle', () async {
+    final agency = await parties.add(
+      PartyKind.subAgency,
+      'وكالة',
+      percentBp: 2000,
+    );
+    await posting.postManagement(cycleId, receivedInId: main);
+    await posting.postShares(
+      cycleId,
+      {agency.account.id: 10000},
+      percentByParty: {agency.account.id: 3000},
+    );
+    expect(await posting.cyclePercent(cycleId, agency), 3000);
+    // The company keeps 30% (revenue), the agency 70% (owed).
+    expect(await ledger.balanceOf(agency.account.id), -7000);
+    // Without an override the agency's own percentage is used.
+    await posting.postShares(cycleId, {agency.account.id: 10000});
+    expect(await posting.cyclePercent(cycleId, agency), 2000);
+    expect(await ledger.balanceOf(agency.account.id), -8000);
+  });
 }

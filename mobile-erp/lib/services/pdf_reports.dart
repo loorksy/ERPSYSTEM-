@@ -6,26 +6,12 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../accounting/chart.dart';
 import '../accounting/ledger.dart';
-import '../accounting/money.dart';
 import '../accounting/reports.dart';
+import 'report_doc.dart';
+import 'report_docs.dart';
 
-/// One table of a PDF report.
-class PdfTable {
-  const PdfTable({
-    this.title,
-    required this.headers,
-    required this.rows,
-    this.total,
-    this.widths,
-  });
-  final String? title;
-  final List<String> headers;
-  final List<List<String>> rows;
-  final List<String>? total;
-
-  /// Relative column widths (the first column, the name, is usually wider).
-  final List<double>? widths;
-}
+export 'report_doc.dart';
+export 'report_docs.dart';
 
 /// A4 Arabic reports (right to left, Tajawal): statements and the
 /// financial statements, for sharing or printing (the web ERP's PDF suite).
@@ -50,12 +36,25 @@ class PdfReports {
   static const _soft = PdfColor.fromInt(0xfff1f4f2);
   static const _accent = PdfColor.fromInt(0xff1f6b55);
 
+  /// [doc] as a PDF.
+  Future<Uint8List> render(ReportDoc doc) => build(
+    title: doc.title,
+    subtitle: doc.subtitle,
+    tables: doc.tables,
+    summary: doc.summary,
+    note: doc.note,
+    words: doc.words,
+    signatures: doc.signatures,
+  );
+
   Future<Uint8List> build({
     required String title,
     required String subtitle,
     required List<PdfTable> tables,
     List<(String, String)> summary = const [],
     String? note,
+    String? words,
+    List<String> signatures = const [],
   }) async {
     final doc = pw.Document(title: title, creator: 'LorkERP');
     final now = DateTime.now();
@@ -131,7 +130,43 @@ class PdfReports {
                 _table(t, st),
                 pw.SizedBox(height: 14),
               ],
+              if (words != null) ...[
+                pw.Container(
+                  padding: const pw.EdgeInsets.all(10),
+                  decoration: pw.BoxDecoration(
+                    border: pw.Border.all(color: _rule),
+                    borderRadius: const pw.BorderRadius.all(
+                      pw.Radius.circular(8),
+                    ),
+                  ),
+                  child: pw.Text(words, style: st(11, b: true)),
+                ),
+                pw.SizedBox(height: 14),
+              ],
               if (note != null) pw.Text(note, style: st(9, color: _ink2)),
+              if (signatures.isNotEmpty) ...[
+                pw.SizedBox(height: 40),
+                pw.Row(
+                  children: [
+                    for (final sgn in signatures)
+                      pw.Expanded(
+                        child: pw.Column(
+                          children: [
+                            pw.Text(sgn, style: st(10, color: _ink2)),
+                            pw.SizedBox(height: 34),
+                            pw.Container(
+                              height: 0.8,
+                              margin: const pw.EdgeInsets.symmetric(
+                                horizontal: 18,
+                              ),
+                              color: _rule,
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ],
       ),
     );
@@ -192,32 +227,7 @@ class PdfReports {
     );
   }
 
-  static String _m(int c) => c == 0 ? '—' : formatCents(c);
-
-  static const _months = [
-    'كانون الثاني',
-    'شباط',
-    'آذار',
-    'نيسان',
-    'أيار',
-    'حزيران',
-    'تموز',
-    'آب',
-    'أيلول',
-    'تشرين الأول',
-    'تشرين الثاني',
-    'كانون الأول',
-  ];
-
-  /// «2026-11-23» → «23 تشرين الثاني 2026» (an ISO date inside Arabic text
-  /// is shown reversed).
-  static String d(String? iso) {
-    final x = iso == null ? null : DateTime.tryParse(iso);
-    if (x == null) return iso ?? '';
-    return '${x.day} ${_months[x.month - 1]} ${x.year}';
-  }
-
-  // ------------------------------------------------------------ builders
+  static String d(String? iso) => ReportDocs.d(iso);
 
   Future<Uint8List> statement({
     required String workspace,
@@ -226,186 +236,32 @@ class PdfReports {
     required String to,
     required int opening,
     required List<StatementLine> lines,
-  }) {
-    final nat = account.type.debitNormal ? 1 : -1;
-    final debit = lines.fold(0, (n, l) => n + l.debit);
-    final credit = lines.fold(0, (n, l) => n + l.credit);
-    final closing = lines.isEmpty ? opening : lines.last.balance;
-    return build(
-      title: 'كشف حساب: ${account.name}',
-      subtitle:
-          '$workspace · ${account.code} · ${from == null ? 'حتى $to' : 'من $from إلى $to'}',
-      summary: [
-        ('رصيد مدوّر', formatCents(nat * opening)),
-        ('مدين', formatCents(debit)),
-        ('دائن', formatCents(credit)),
-        ('الرصيد', formatCents(nat * closing)),
-      ],
-      tables: [
-        PdfTable(
-          headers: const [
-            'البيان',
-            'التاريخ',
-            'رقم القيد',
-            'مدين',
-            'دائن',
-            'الرصيد',
-          ],
-          widths: const [3.2, 1.3, 0.9, 1.3, 1.3, 1.4],
-          rows: [
-            for (final l in lines)
-              [
-                '${l.memo}${l.reversed ? ' (مُلغى)' : ''}',
-                l.date,
-                '${l.number}',
-                _m(l.debit),
-                _m(l.credit),
-                formatCents(nat * l.balance),
-              ],
-          ],
-          total: [
-            'المجموع',
-            '',
-            '',
-            formatCents(debit),
-            formatCents(credit),
-            formatCents(nat * closing),
-          ],
-        ),
-      ],
-      note: 'الرصيد بطبيعة الحساب (${account.type.label}).',
-    );
-  }
+  }) => render(
+    ReportDocs.statement(
+      workspace: workspace,
+      account: account,
+      from: from,
+      to: to,
+      opening: opening,
+      lines: lines,
+    ),
+  );
 
   Future<Uint8List> trialBalance(
     String workspace,
     TrialBalance tb,
     String date,
-  ) => build(
-    title: 'ميزان المراجعة',
-    subtitle: '$workspace · حتى ${d(date)}',
-    summary: [
-      ('مجموع المدين', formatCents(tb.debit)),
-      ('مجموع الدائن', formatCents(tb.credit)),
-      ('الحالة', tb.balanced ? 'متوازن' : 'غير متوازن'),
-    ],
-    tables: [
-      PdfTable(
-        headers: const ['الحساب', 'الرمز', 'مدين', 'دائن'],
-        widths: const [3.4, 1, 1.5, 1.5],
-        rows: [
-          for (final r in tb.rows)
-            [r.account.name, r.account.code, _m(r.debit), _m(r.credit)],
-        ],
-        total: ['المجموع', '', formatCents(tb.debit), formatCents(tb.credit)],
-      ),
-    ],
-  );
+  ) => render(ReportDocs.trialBalance(workspace, tb, date));
 
-  List<List<String>> _nodeRows(AccountNode n, {int depth = 0}) => [
-    if (depth > 0 && !n.isEmpty)
-      ['${'   ' * (depth - 1)}${n.account.name}', formatCents(n.balance)],
-    if (!n.isEmpty)
-      for (final c in n.children) ..._nodeRows(c, depth: depth + 1),
-  ];
+  Future<Uint8List> incomeStatement(String workspace, IncomeStatement r) =>
+      render(ReportDocs.incomeStatement(workspace, r));
 
-  Future<Uint8List> incomeStatement(
-    String workspace,
-    IncomeStatement r,
-  ) => build(
-    title: 'قائمة الدخل',
-    subtitle:
-        '$workspace · ${r.from == null ? 'حتى ${r.to}' : 'من ${r.from} إلى ${r.to}'}',
-    summary: [
-      ('الإيرادات', formatCents(r.revenue.balance)),
-      ('المصاريف', formatCents(r.expenses.balance)),
-      (r.net >= 0 ? 'صافي الربح' : 'صافي الخسارة', formatCents(r.net.abs())),
-    ],
-    tables: [
-      PdfTable(
-        title: 'الإيرادات',
-        headers: const ['الحساب', 'المبلغ'],
-        rows: _nodeRows(r.revenue),
-        total: ['إجمالي الإيرادات', formatCents(r.revenue.balance)],
-      ),
-      PdfTable(
-        title: 'المصاريف',
-        headers: const ['الحساب', 'المبلغ'],
-        rows: _nodeRows(r.expenses),
-        total: ['إجمالي المصاريف', formatCents(r.expenses.balance)],
-      ),
-    ],
-  );
-
-  Future<Uint8List> balanceSheet(String workspace, BalanceSheet r) => build(
-    title: 'الميزانية العمومية',
-    subtitle: '$workspace · في ${d(r.date)}',
-    summary: [
-      ('الأصول', formatCents(r.assets.balance)),
-      ('الخصوم', formatCents(r.liabilities.balance)),
-      ('حقوق الملكية', formatCents(r.equityTotal)),
-    ],
-    tables: [
-      PdfTable(
-        title: 'الأصول',
-        headers: const ['الحساب', 'المبلغ'],
-        rows: _nodeRows(r.assets),
-        total: ['إجمالي الأصول', formatCents(r.assets.balance)],
-      ),
-      PdfTable(
-        title: 'الخصوم',
-        headers: const ['الحساب', 'المبلغ'],
-        rows: _nodeRows(r.liabilities),
-        total: ['إجمالي الخصوم', formatCents(r.liabilities.balance)],
-      ),
-      PdfTable(
-        title: 'حقوق الملكية',
-        headers: const ['الحساب', 'المبلغ'],
-        rows: [
-          ..._nodeRows(r.equity),
-          ['صافي الربح غير المرحّل', formatCents(r.earnings)],
-        ],
-        total: ['إجمالي حقوق الملكية', formatCents(r.equityTotal)],
-      ),
-    ],
-    note:
-        r.balanced
-            ? 'الأصول = الخصوم + حقوق الملكية.'
-            : 'تنبيه: الميزانية غير متوازنة.',
-  );
+  Future<Uint8List> balanceSheet(String workspace, BalanceSheet r) =>
+      render(ReportDocs.balanceSheet(workspace, r));
 
   Future<Uint8List> parties(
     String workspace,
     String title,
     List<({Account account, String groupRole, int balance})> list,
-  ) {
-    final toUs = list.fold(0, (n, p) => n + (p.balance > 0 ? p.balance : 0));
-    final toThem = list.fold(0, (n, p) => n + (p.balance < 0 ? -p.balance : 0));
-    return build(
-      title: title,
-      subtitle: '$workspace · ${d(Ledger.today())}',
-      summary: [
-        ('لنا', formatCents(toUs)),
-        ('علينا', formatCents(toThem)),
-        ('الصافي', formatCents(toUs - toThem)),
-      ],
-      tables: [
-        PdfTable(
-          headers: const ['الطرف', 'الرمز', 'لنا', 'علينا'],
-          widths: const [3.2, 1, 1.5, 1.5],
-          rows: [
-            for (final p in list)
-              if (p.balance != 0)
-                [
-                  p.account.name,
-                  p.account.code,
-                  p.balance > 0 ? formatCents(p.balance) : '—',
-                  p.balance < 0 ? formatCents(-p.balance) : '—',
-                ],
-          ],
-          total: ['المجموع', '', formatCents(toUs), formatCents(toThem)],
-        ),
-      ],
-    );
-  }
+  ) => render(ReportDocs.parties(workspace, title, list));
 }

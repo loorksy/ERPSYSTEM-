@@ -15,6 +15,10 @@ import 'books_kit.dart';
 
 const journalHelp = [
   HelpItem(
+    'البحث',
+    'زر البحث في الأعلى يجد القيود بكلمة من البيان أو اسم حساب أو طرف، أو بمبلغ (أي سطر في القيد)، أو برقم القيد مثل #12.',
+  ),
+  HelpItem(
     '',
     'دفتر القيود (اليومية) فيه كل قيد سُجّل بأي طريقة: سند قبض أو صرف، تحويل، مصروف، رصيد افتتاحي أو قيد يدوي.',
   ),
@@ -39,6 +43,43 @@ class _JournalPageState extends State<JournalPage> {
   int _limit = 60;
   late int _category = widget.category;
 
+  /// «بحث»: text of a memo or an account name, an amount or «#رقم».
+  String _query = '';
+
+  Future<void> _search() async {
+    final c = TextEditingController(text: _query);
+    final r = await showAppSheet<String>(
+      context,
+      (ctx) => AppSheet(
+        title: 'بحث في القيود',
+        footer: ErpButton(
+          label: 'بحث',
+          icon: Icons.search,
+          onPressed: () => Navigator.pop(ctx, c.text.trim()),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SheetSearch(
+              controller: c,
+              hint: 'نص، مبلغ أو رقم قيد',
+              onChanged: (_) {},
+            ),
+            const Caption(
+              'اكتب كلمة من البيان أو اسم حساب أو طرف، أو مبلغًا مثل 125.50 (يطابق أي سطر في القيد)، أو رقم قيد مثل #12.',
+            ),
+          ],
+        ),
+      ),
+    );
+    disposeLater([c]);
+    if (r == null || !mounted) return;
+    setState(() {
+      _query = r;
+      _limit = 60;
+    });
+  }
+
   static const _categories = [
     'الكل',
     'حركات نقدية',
@@ -54,14 +95,23 @@ class _JournalPageState extends State<JournalPage> {
     EntryKind.transfer,
     EntryKind.manual,
     EntryKind.opening,
+    EntryKind.closing,
     EntryKind.reversal,
   ];
 
   @override
   Widget build(BuildContext context) => BooksPage(
-    key: ValueKey('$_kind|$_limit|$_category'),
+    key: ValueKey('$_kind|$_limit|$_category|$_query'),
     title: widget.title,
     help: journalHelp,
+    actions:
+        (context, _) => [
+          IconButton(
+            tooltip: 'بحث',
+            onPressed: _search,
+            icon: Icon(Icons.search, size: 23, color: Tw.ink2),
+          ),
+        ],
     fab:
         (context, _) => FloatingActionButton.extended(
           heroTag: 'entry',
@@ -84,13 +134,44 @@ class _JournalPageState extends State<JournalPage> {
               a.id,
         };
       }
-      return s.ledger.entries(kind: _kind, anyAccount: any, limit: _limit + 1);
+      return s.ledger.entries(
+        kind: _kind,
+        anyAccount: any,
+        query: _query.isEmpty ? null : _query,
+        limit: _limit + 1,
+      );
     },
     build: (context, data, reload) {
       final list = data as List<JournalEntry>;
       final more = list.length > _limit;
       final shown = more ? list.sublist(0, _limit) : list;
       return [
+        if (_query.isNotEmpty) ...[
+          NoticeBox(
+            bg: Tw.accentSoft,
+            child: Row(
+              children: [
+                Icon(Icons.search, size: 18, color: Tw.accentInk),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'نتائج البحث عن «$_query»: ${shown.length}${more ? '+' : ''}',
+                    style: TextStyle(color: Tw.accentInk),
+                  ),
+                ),
+                TextButton(
+                  onPressed:
+                      () => setState(() {
+                        _query = '';
+                        _limit = 60;
+                      }),
+                  child: const Text('مسح'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         SegmentedChoice(
           options: _categories,
           selected: _category,
@@ -125,10 +206,13 @@ class _JournalPageState extends State<JournalPage> {
         ),
         gap,
         if (shown.isEmpty)
-          const EmptyState(
+          EmptyState(
             icon: Icons.menu_book_outlined,
             title: 'لا قيود',
-            message: 'القيود تظهر هنا بمجرد تسجيل أي عملية.',
+            message:
+                _query.isEmpty
+                    ? 'القيود تظهر هنا بمجرد تسجيل أي عملية.'
+                    : 'لا قيد يطابق «$_query». جرّب كلمة أخرى أو امسح البحث.',
           )
         else
           GroupList(children: [for (final e in shown) EntryRow(entry: e)]),

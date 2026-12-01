@@ -3,7 +3,9 @@
 
 import 'package:flutter/material.dart';
 
+import '../../accounting/books.dart';
 import '../../accounting/chart.dart';
+import '../../accounting/currencies.dart';
 import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
 import '../../app_services.dart';
@@ -35,9 +37,11 @@ class _VoucherSheet extends StatefulWidget {
 
 class _VoucherSheetState extends State<_VoucherSheet> {
   final _amount = TextEditingController();
+  final _rate = TextEditingController();
   final _memo = TextEditingController();
   String _date = Ledger.today();
-  Account? _fund;
+  String _base = 'USD';
+  FundInfo? _fund;
   Account? _other;
   bool _busy = false;
 
@@ -51,41 +55,36 @@ class _VoucherSheetState extends State<_VoucherSheet> {
 
   Future<void> _initFund() async {
     final s = AppScope.read(context);
-    final funds = await s.books.funds();
-    if (!mounted || funds.isEmpty) return;
+    final fund = await defaultFund(s, preferred: widget.fundId);
+    final base = await s.ledger.baseCurrency();
+    if (!mounted) return;
     setState(() {
-      _fund =
-          funds
-              .firstWhere(
-                (f) => f.account.id == widget.fundId,
-                orElse: () => funds.first,
-              )
-              .account;
+      _fund = fund;
+      _base = base;
     });
   }
 
   @override
   void dispose() {
     _amount.dispose();
+    _rate.dispose();
     _memo.dispose();
     super.dispose();
   }
 
   Future<void> _pickFund() async {
-    final s = AppScope.read(context);
-    final ids = {for (final f in await s.books.funds()) f.account.id};
-    if (!mounted) return;
-    final a = await pickAccount(
+    final a = await pickFund(
       context,
-      title: 'الصندوق',
-      where: (a) => ids.contains(a.id),
-      selectedId: _fund?.id,
+      selectedId: _fund?.account.id,
+      foreign: true,
     );
-    if (a != null) setState(() => _fund = a);
+    if (a == null || !mounted) return;
+    final info = await AppScope.read(context).books.fundInfo(a.id);
+    if (mounted) setState(() => _fund = info);
   }
 
   Future<void> _pickOther() async {
-    final fundId = _fund?.id;
+    final fundId = _fund?.account.id;
     final a = await pickAccount(
       context,
       title: _receipt ? 'مقبوض من حساب' : 'مدفوع إلى حساب',
@@ -114,6 +113,11 @@ class _VoucherSheetState extends State<_VoucherSheet> {
       );
       return;
     }
+    final rate = parseRate(_rate.text);
+    if (_fund!.foreign && _receipt && rate == null) {
+      showToast(context, 'اكتب سعر الصرف', ToastType.warning);
+      return;
+    }
     final memo =
         _memo.text.trim().isEmpty
             ? '${_receipt ? 'قبض من' : 'صرف إلى'} ${_other!.name}'
@@ -124,14 +128,15 @@ class _VoucherSheetState extends State<_VoucherSheet> {
       (s) =>
           _receipt
               ? s.books.receipt(
-                fundId: _fund!.id,
+                fundId: _fund!.account.id,
                 fromAccountId: _other!.id,
                 amount: amount,
                 date: _date,
                 memo: memo,
+                rate: _fund!.foreign ? rate : null,
               )
               : s.books.payment(
-                fundId: _fund!.id,
+                fundId: _fund!.account.id,
                 toAccountId: _other!.id,
                 amount: amount,
                 date: _date,
@@ -145,58 +150,78 @@ class _VoucherSheetState extends State<_VoucherSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => AppSheet(
-    title: _receipt ? 'سند قبض' : 'سند صرف',
-    footer: ErpButton(
-      label: 'تسجيل',
-      icon: Icons.check,
-      loading: _busy,
-      onPressed: _save,
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SheetLabel('المبلغ', first: true),
-        AmountField(controller: _amount, autofocus: true),
-        const SheetLabel('التفاصيل'),
-        FormRows(
-          children: [
-            FormRow(
-              _receipt ? 'إلى الصندوق' : 'من الصندوق',
-              PickerValue(
-                text: _fund?.name ?? 'اختر',
-                placeholder: _fund == null,
-                onTap: _pickFund,
-              ),
+  Widget build(BuildContext context) {
+    final fund = _fund;
+    final foreign = fund?.foreign ?? false;
+    return AppSheet(
+      title: _receipt ? 'سند قبض' : 'سند صرف',
+      footer: ErpButton(
+        label: 'تسجيل',
+        icon: Icons.check,
+        loading: _busy,
+        onPressed: _save,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetLabel(
+            foreign ? 'المبلغ بـ${currencyName(fund!.currency)}' : 'المبلغ',
+            first: true,
+          ),
+          AmountField(
+            controller: _amount,
+            autofocus: true,
+            onChanged: (_) => setState(() {}),
+          ),
+          if (foreign)
+            FxFields(
+              fund: fund!,
+              base: _base,
+              inflow: _receipt,
+              rate: _rate,
+              amount: AmountField.cents(_amount),
+              onChanged: () => setState(() {}),
             ),
-            FormRow(
-              _receipt ? 'مقبوض من' : 'مدفوع إلى',
-              PickerValue(
-                text: _other?.name ?? 'اختر الحساب',
-                placeholder: _other == null,
-                onTap: _pickOther,
+          const SheetLabel('التفاصيل'),
+          FormRows(
+            children: [
+              FormRow(
+                _receipt ? 'إلى الصندوق' : 'من الصندوق',
+                PickerValue(
+                  text: fund?.account.name ?? 'اختر',
+                  placeholder: fund == null,
+                  onTap: _pickFund,
+                ),
               ),
-            ),
-            FormRow(
-              'التاريخ',
-              DateValue(
-                value: _date,
-                onChanged: (v) => setState(() => _date = v),
+              FormRow(
+                _receipt ? 'مقبوض من' : 'مدفوع إلى',
+                PickerValue(
+                  text: _other?.name ?? 'اختر الحساب',
+                  placeholder: _other == null,
+                  onTap: _pickOther,
+                ),
               ),
-            ),
-          ],
-        ),
-        const SheetLabel('البيان'),
-        MemoField(controller: _memo, hint: 'اختياري'),
-        const SizedBox(height: 10),
-        Caption(
-          _receipt
-              ? 'يُسجَّل قيد: من حـ/ الصندوق إلى حـ/ المقبوض منه (إيراد، زبون، رأس مال…).'
-              : 'يُسجَّل قيد: من حـ/ المدفوع إليه (مورد، مسحوبات، ذمة…) إلى حـ/ الصندوق.',
-        ),
-      ],
-    ),
-  );
+              FormRow(
+                'التاريخ',
+                DateValue(
+                  value: _date,
+                  onChanged: (v) => setState(() => _date = v),
+                ),
+              ),
+            ],
+          ),
+          const SheetLabel('البيان'),
+          MemoField(controller: _memo, hint: 'اختياري'),
+          const SizedBox(height: 10),
+          Caption(
+            _receipt
+                ? 'يُسجَّل قيد: من حـ/ الصندوق إلى حـ/ المقبوض منه (إيراد، زبون، رأس مال…).'
+                : 'يُسجَّل قيد: من حـ/ المدفوع إليه (مورد، مسحوبات، ذمة…) إلى حـ/ الصندوق.',
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // ---------------------------------------------------------------- transfer
@@ -213,10 +238,12 @@ class _TransferSheet extends StatefulWidget {
 
 class _TransferSheetState extends State<_TransferSheet> {
   final _amount = TextEditingController();
+  final _received = TextEditingController();
   final _fee = TextEditingController();
   final _memo = TextEditingController();
   String _date = Ledger.today();
-  List<FundBalanceView> _funds = const [];
+  List<FundInfo> _funds = const [];
+  String _base = 'USD';
   int? _from;
   int? _to;
   bool _busy = false;
@@ -229,12 +256,20 @@ class _TransferSheetState extends State<_TransferSheet> {
 
   Future<void> _load() async {
     final s = AppScope.read(context);
-    final funds = await s.books.funds();
+    final funds = await s.books.fundInfos();
+    final base = await s.ledger.baseCurrency();
     if (!mounted) return;
     setState(() {
-      _funds = [for (final f in funds) FundBalanceView(f.account, f.balance)];
-      _from = widget.fromId ?? (funds.isEmpty ? null : funds.first.account.id);
-      final others = funds.where((f) => f.account.id != _from);
+      _funds = funds;
+      _base = base;
+      _from =
+          widget.fromId ??
+          (funds.where((f) => f.main).firstOrNull ?? funds.firstOrNull)
+              ?.account
+              .id;
+      final others = funds.where(
+        (f) => f.account.id != _from && f.currency == _byId(_from)?.currency,
+      );
       _to = others.isEmpty ? null : others.first.account.id;
     });
   }
@@ -242,38 +277,21 @@ class _TransferSheetState extends State<_TransferSheet> {
   @override
   void dispose() {
     _amount.dispose();
+    _received.dispose();
     _fee.dispose();
     _memo.dispose();
     super.dispose();
   }
 
-  FundBalanceView? _byId(int? id) =>
+  FundInfo? _byId(int? id) =>
       _funds.where((f) => f.account.id == id).firstOrNull;
 
-  Future<int?> _pick(String title, int? selected, int? not) async {
-    final r = await showAppSheet<int>(
-      context,
-      (ctx) => AppSheet(
-        title: title,
-        child: Column(
-          children: [
-            for (final f in _funds)
-              if (f.account.id != not)
-                ChoiceTile(
-                  icon:
-                      f.account.id == selected
-                          ? Icons.check
-                          : Icons.account_balance_wallet_outlined,
-                  label: f.account.name,
-                  selected: f.account.id == selected,
-                  tail: Money(f.balance, size: 13.5),
-                  onTap: () => Navigator.pop(ctx, f.account.id),
-                ),
-          ],
-        ),
-      ),
-    );
-    return r ?? selected;
+  String _cur(FundInfo? f) => f == null || !f.foreign ? _base : f.currency;
+
+  /// Funds of different currencies: an exchange, the other side typed.
+  bool get _exchange {
+    final a = _byId(_from), b = _byId(_to);
+    return a != null && b != null && a.currency != b.currency;
   }
 
   Future<void> _save() async {
@@ -287,6 +305,11 @@ class _TransferSheetState extends State<_TransferSheet> {
       showToast(context, 'تحتاج صندوقين على الأقل للتحويل', ToastType.warning);
       return;
     }
+    final received = _exchange ? AmountField.cents(_received) : null;
+    if (_exchange && (received == null || received <= 0)) {
+      showToast(context, 'اكتب المبلغ الذي يصل', ToastType.warning);
+      return;
+    }
     setState(() => _busy = true);
     final ok = await runPosting(
       context,
@@ -294,11 +317,12 @@ class _TransferSheetState extends State<_TransferSheet> {
         fromId: _from!,
         toId: _to!,
         amount: amount,
+        toAmount: received,
         fee: fee,
         date: _date,
         memo: _memo.text,
       ),
-      done: 'تم التحويل',
+      done: _exchange ? 'تم صرف العملة' : 'تم التحويل',
     );
     if (!mounted) return;
     setState(() => _busy = false);
@@ -309,19 +333,30 @@ class _TransferSheetState extends State<_TransferSheet> {
   Widget build(BuildContext context) {
     final from = _byId(_from);
     final to = _byId(_to);
+    final amount = AmountField.cents(_amount) ?? 0;
+    final received = AmountField.cents(_received) ?? 0;
     return AppSheet(
-      title: 'تحويل بين الصناديق',
+      title: _exchange ? 'صرف عملة بين الصناديق' : 'تحويل بين الصناديق',
       footer: ErpButton(
-        label: 'تحويل',
-        icon: Icons.swap_horiz,
+        label: _exchange ? 'صرف' : 'تحويل',
+        icon: _exchange ? Icons.currency_exchange : Icons.swap_horiz,
         loading: _busy,
         onPressed: _save,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SheetLabel('المبلغ', first: true),
-          AmountField(controller: _amount, autofocus: true),
+          SheetLabel(
+            from != null && from.foreign
+                ? 'المبلغ المحوَّل بـ${currencyName(from.currency)}'
+                : 'المبلغ المحوَّل',
+            first: true,
+          ),
+          AmountField(
+            controller: _amount,
+            autofocus: true,
+            onChanged: (_) => setState(() {}),
+          ),
           const SheetLabel('الصناديق'),
           FormRows(
             children: [
@@ -331,10 +366,16 @@ class _TransferSheetState extends State<_TransferSheet> {
                   text: from?.account.name ?? 'اختر',
                   placeholder: from == null,
                   onTap: () async {
-                    final id = await _pick('من الصندوق', _from, null);
+                    final a = await pickFund(
+                      context,
+                      title: 'من الصندوق',
+                      selectedId: _from,
+                      foreign: true,
+                    );
+                    if (a == null) return;
                     setState(() {
-                      _from = id;
-                      if (_to == id) _to = null;
+                      _from = a.id;
+                      if (_to == a.id) _to = null;
                     });
                   },
                 ),
@@ -345,8 +386,14 @@ class _TransferSheetState extends State<_TransferSheet> {
                   text: to?.account.name ?? 'اختر',
                   placeholder: to == null,
                   onTap: () async {
-                    final id = await _pick('إلى الصندوق', _to, _from);
-                    setState(() => _to = id);
+                    final a = await pickFund(
+                      context,
+                      title: 'إلى الصندوق',
+                      selectedId: _to,
+                      foreign: true,
+                      exclude: _from,
+                    );
+                    if (a != null) setState(() => _to = a.id);
                   },
                 ),
               ),
@@ -361,9 +408,23 @@ class _TransferSheetState extends State<_TransferSheet> {
           ),
           if (from != null)
             Caption(
-              'رصيد «${from.account.name}»: ${formatCents(from.balance)}',
+              'رصيد «${from.account.name}»: ${from.foreign ? fxText(from.fxBalance, from.currency) : formatCents(from.balance)}',
             ),
-          const SheetLabel('عمولة التحويل (اختياري)'),
+          if (_exchange) ...[
+            SheetLabel('المبلغ الذي يصل بـ${currencyName(_cur(to))}'),
+            AmountField(
+              controller: _received,
+              onChanged: (_) => setState(() {}),
+            ),
+            Caption(
+              amount > 0 && received > 0
+                  ? 'السعر: ${received >= amount ? rateText(received / amount, _cur(to), _cur(from)) : rateText(amount / received, _cur(from), _cur(to))}. فرق التصريف عن تكلفة المبلغ يُقيَّد ربحًا أو خسارة في «فرق التصريف».'
+                  : 'صرف عملة: اكتب ما يصل إلى الصندوق الآخر بعملته. فرق التصريف عن تكلفة المبلغ يُقيَّد ربحًا أو خسارة.',
+            ),
+          ],
+          SheetLabel(
+            'عمولة التحويل (اختياري${from != null && from.foreign ? '، بـ${from.currency}' : ''})',
+          ),
           AmountField(controller: _fee, hint: '0.00'),
           const SizedBox(height: 6),
           const Caption(
@@ -375,12 +436,6 @@ class _TransferSheetState extends State<_TransferSheet> {
       ),
     );
   }
-}
-
-class FundBalanceView {
-  const FundBalanceView(this.account, this.balance);
-  final Account account;
-  final int balance;
 }
 
 // ----------------------------------------------------------------- expense
@@ -399,8 +454,9 @@ class _ExpenseSheetState extends State<_ExpenseSheet> {
   final _amount = TextEditingController();
   final _memo = TextEditingController();
   String _date = Ledger.today();
+  String _base = 'USD';
   Account? _category;
-  Account? _fund;
+  FundInfo? _fund;
   Account? _payable;
   bool _onCredit = false;
   bool _busy = false;
@@ -413,11 +469,13 @@ class _ExpenseSheetState extends State<_ExpenseSheet> {
 
   Future<void> _init() async {
     final s = AppScope.read(context);
-    final funds = await s.books.funds();
+    final fund = await defaultFund(s);
     final cats = await s.books.expenseCategories();
+    final base = await s.ledger.baseCurrency();
     if (!mounted) return;
     setState(() {
-      if (funds.isNotEmpty) _fund = funds.first.account;
+      _fund = fund;
+      _base = base;
       _category = cats.where((c) => c.id == widget.categoryId).firstOrNull;
     });
   }
@@ -428,6 +486,8 @@ class _ExpenseSheetState extends State<_ExpenseSheet> {
     _memo.dispose();
     super.dispose();
   }
+
+  bool get _foreign => !_onCredit && (_fund?.foreign ?? false);
 
   Future<void> _save() async {
     final amount = AmountField.cents(_amount);
@@ -453,7 +513,7 @@ class _ExpenseSheetState extends State<_ExpenseSheet> {
       (s) => s.books.expense(
         categoryId: _category!.id,
         amount: amount,
-        fundId: _onCredit ? null : _fund!.id,
+        fundId: _onCredit ? null : _fund!.account.id,
         payableId: _onCredit ? _payable!.id : null,
         date: _date,
         memo: _memo.text.trim(),
@@ -477,8 +537,22 @@ class _ExpenseSheetState extends State<_ExpenseSheet> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SheetLabel('المبلغ', first: true),
-        AmountField(controller: _amount, autofocus: true),
+        SheetLabel(
+          _foreign ? 'المبلغ بـ${currencyName(_fund!.currency)}' : 'المبلغ',
+          first: true,
+        ),
+        AmountField(
+          controller: _amount,
+          autofocus: true,
+          onChanged: (_) => setState(() {}),
+        ),
+        if (_foreign)
+          FxFields(
+            fund: _fund!,
+            base: _base,
+            inflow: false,
+            amount: AmountField.cents(_amount),
+          ),
         const SheetLabel('التفاصيل'),
         FormRows(
           children: [
@@ -513,21 +587,19 @@ class _ExpenseSheetState extends State<_ExpenseSheet> {
               FormRow(
                 'من الصندوق',
                 PickerValue(
-                  text: _fund?.name ?? 'اختر',
+                  text: _fund?.account.name ?? 'اختر',
                   placeholder: _fund == null,
                   onTap: () async {
-                    final s = AppScope.read(context);
-                    final ids = {
-                      for (final f in await s.books.funds()) f.account.id,
-                    };
-                    if (!context.mounted) return;
-                    final a = await pickAccount(
+                    final a = await pickFund(
                       context,
-                      title: 'الصندوق',
-                      selectedId: _fund?.id,
-                      where: (a) => ids.contains(a.id),
+                      selectedId: _fund?.account.id,
+                      foreign: true,
                     );
-                    if (a != null) setState(() => _fund = a);
+                    if (a == null || !context.mounted) return;
+                    final info = await AppScope.read(
+                      context,
+                    ).books.fundInfo(a.id);
+                    if (mounted) setState(() => _fund = info);
                   },
                 ),
               )
@@ -578,15 +650,40 @@ class _NewFundSheet extends StatefulWidget {
 class _NewFundSheetState extends State<_NewFundSheet> {
   final _name = TextEditingController();
   final _opening = TextEditingController();
+  final _rate = TextEditingController();
   final _note = TextEditingController();
+  final _number = TextEditingController();
+  final _country = TextEditingController();
+  final _region = TextEditingController();
   String _date = Ledger.today();
+  String _base = 'USD';
+
+  /// Empty = the books' currency.
+  String _currency = '';
+  bool _details = false;
   bool _busy = false;
 
   @override
+  void initState() {
+    super.initState();
+    AppScope.read(context).ledger.baseCurrency().then((b) {
+      if (mounted) setState(() => _base = b);
+    });
+  }
+
+  @override
   void dispose() {
-    _name.dispose();
-    _opening.dispose();
-    _note.dispose();
+    for (final c in [
+      _name,
+      _opening,
+      _rate,
+      _note,
+      _number,
+      _country,
+      _region,
+    ]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -602,6 +699,11 @@ class _NewFundSheetState extends State<_NewFundSheet> {
       showToast(context, 'الرصيد الافتتاحي غير صحيح', ToastType.warning);
       return;
     }
+    final rate = parseRate(_rate.text);
+    if (_currency.isNotEmpty && opening > 0 && rate == null) {
+      showToast(context, 'اكتب سعر الصرف للرصيد', ToastType.warning);
+      return;
+    }
     setState(() => _busy = true);
     final ok = await runPosting(
       context,
@@ -610,6 +712,11 @@ class _NewFundSheetState extends State<_NewFundSheet> {
         opening: opening,
         date: _date,
         note: _note.text.trim(),
+        currency: _currency,
+        rate: rate,
+        number: _number.text,
+        country: _country.text,
+        region: _region.text,
       ),
       done: 'أُضيف الصندوق',
     );
@@ -635,8 +742,44 @@ class _NewFundSheetState extends State<_NewFundSheet> {
           controller: _name,
           hint: 'مثال: صندوق المكتب، بنك، محفظة شام كاش',
         ),
-        const SheetLabel('الرصيد الافتتاحي (اختياري)'),
-        AmountField(controller: _opening),
+        const SheetLabel('العملة'),
+        FormRows(
+          children: [
+            FormRow(
+              'عملة الصندوق',
+              PickerValue(
+                text: currencyLabel(_currency.isEmpty ? _base : _currency),
+                onTap: () async {
+                  final c = await pickCurrency(
+                    context,
+                    selected: _currency.isEmpty ? _base : _currency,
+                  );
+                  if (c != null) {
+                    setState(() => _currency = c == _base ? '' : c);
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+        if (_currency.isNotEmpty)
+          Caption(
+            'صندوق بـ${currencyName(_currency)}: رصيده يُحفظ بعملته، وقيمته في الدفاتر بـ$_base حسب أسعار الصرف.',
+          ),
+        SheetLabel(
+          _currency.isEmpty
+              ? 'الرصيد الافتتاحي (اختياري)'
+              : 'الرصيد الافتتاحي بـ$_currency (اختياري)',
+        ),
+        AmountField(controller: _opening, onChanged: (_) => setState(() {})),
+        if (_currency.isNotEmpty && (AmountField.cents(_opening) ?? 0) > 0) ...[
+          SheetLabel('سعر الصرف: كم $_currency مقابل ${ltr('1 $_base')}'),
+          RateField(controller: _rate, onChanged: (_) => setState(() {})),
+          if (parseRate(_rate.text) != null)
+            Caption(
+              'قيمته في الدفاتر: ${fxText(((AmountField.cents(_opening) ?? 0) / parseRate(_rate.text)!).round(), _base)}',
+            ),
+        ],
         const SizedBox(height: 8),
         FormRows(
           children: [
@@ -647,8 +790,23 @@ class _NewFundSheetState extends State<_NewFundSheet> {
                 onChanged: (v) => setState(() => _date = v),
               ),
             ),
+            FormRow(
+              'تفاصيل (رقم، دولة، منطقة)',
+              Switch(
+                value: _details,
+                onChanged: (v) => setState(() => _details = v),
+              ),
+            ),
           ],
         ),
+        if (_details) ...[
+          const SheetLabel('رقم الصندوق / الحساب'),
+          ErpTextField(controller: _number, hint: 'اختياري', ltr: true),
+          const SheetLabel('الدولة'),
+          ErpTextField(controller: _country, hint: 'اختياري'),
+          const SheetLabel('المنطقة'),
+          ErpTextField(controller: _region, hint: 'اختياري'),
+        ],
         const SheetLabel('ملاحظة'),
         MemoField(controller: _note, hint: 'اختياري'),
         const SizedBox(height: 10),
@@ -659,6 +817,52 @@ class _NewFundSheetState extends State<_NewFundSheet> {
     ),
   );
 }
+
+/// Picks a currency of [currencies] (or types another code).
+Future<String?> pickCurrency(
+  BuildContext context, {
+  required String selected,
+  String title = 'العملة',
+}) => showAppSheet<String>(
+  context,
+  (ctx) => AppSheet(
+    title: title,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final c in currencies)
+          ChoiceTile(
+            icon: c.code == selected ? Icons.check : Icons.payments_outlined,
+            label: c.name,
+            selected: c.code == selected,
+            tail: Text(
+              '${c.code} ${c.symbol}',
+              textDirection: TextDirection.ltr,
+            ),
+            onTap: () => Navigator.pop(ctx, c.code),
+          ),
+        ChoiceTile(
+          icon: Icons.edit_outlined,
+          label: 'عملة أخرى (اكتب رمزها)',
+          onTap: () async {
+            final code = await askName(
+              ctx,
+              'رمز العملة',
+              hint: 'ثلاثة أحرف، مثل KWD',
+            );
+            if (code == null || !ctx.mounted) return;
+            final c = code.trim().toUpperCase();
+            if (!RegExp(r'^[A-Z]{3}$').hasMatch(c)) {
+              showToast(ctx, 'الرمز ثلاثة أحرف لاتينية', ToastType.warning);
+              return;
+            }
+            Navigator.pop(ctx, c);
+          },
+        ),
+      ],
+    ),
+  ),
+);
 
 /// A name prompt (new account, rename, new expense category).
 Future<String?> askName(
@@ -679,6 +883,6 @@ Future<String?> askName(
       child: ErpTextField(controller: c, hint: hint),
     ),
   );
-  c.dispose();
+  disposeLater([c]);
   return r == null || r.isEmpty ? null : r;
 }
