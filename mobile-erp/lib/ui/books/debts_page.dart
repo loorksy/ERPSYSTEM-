@@ -25,7 +25,10 @@ const debtsHelp = [
   HelpItem('', 'تسديد دين علينا من «مطلوب دفع» أو من ملف الطرف («دفع له»).'),
 ];
 
-String groupLabel(String role) => PartyKindX.ofRole(role)?.plural ?? role;
+String groupLabel(String role) =>
+    role == Roles.accreditationsPayable
+        ? 'المعتمدون — علينا'
+        : (PartyKindX.ofRole(role)?.plural ?? role);
 
 class DebtsPage extends StatefulWidget {
   const DebtsPage({super.key, this.toUs = true});
@@ -117,7 +120,11 @@ class _DebtsPageState extends State<DebtsPage> {
                   ListRow(
                     title: p.account.name,
                     leading: IconChip(
-                      partyIcon(PartyKindX.ofRole(e.key) ?? PartyKind.customer),
+                      partyIcon(
+                        e.key == Roles.accreditationsPayable
+                            ? PartyKind.accreditation
+                            : (PartyKindX.ofRole(e.key) ?? PartyKind.customer),
+                      ),
                       color: _toUs ? Tw.accentInk : Tw.danger,
                       bg: _toUs ? Tw.accentSoft : Tw.dangerSoft,
                     ),

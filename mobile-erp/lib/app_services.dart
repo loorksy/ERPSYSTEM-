@@ -79,6 +79,7 @@ class AppHost extends ChangeNotifier {
     final s = AppServices._(db, auth, sheets, w, this);
     await s.ledger.ensureSeeded();
     await s.trading.ensureItems();
+    await s.parties.ensureSplit();
     return _open[w.id] = s;
   }
 

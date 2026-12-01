@@ -63,8 +63,71 @@ void main() {
         ledger,
         books,
       ).add(PartyKind.accreditation, 'بعد التحديث', opening: -500);
-      expect(a.balance, -500);
+      expect(a.toThem, 500);
       expect((await trading.items()).length, 2);
+      await db.close();
+      await dir.delete(recursive: true);
+    },
+  );
+
+  test(
+    'a 1.0.0 database (schema 7) upgrades to 8 and splits accreditations',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('upgrade8_test');
+      final path = '${dir.path}/b.db';
+      var db = await AppDatabase.open(path: path, factory: factory);
+      var ledger = Ledger(db.raw);
+      await ledger.ensureSeeded();
+      // A 1.0.0 accreditation: one account, credit balance (we owe it).
+      final group = await ledger.byRole(Roles.accreditations);
+      final old = await ledger.addAccount(
+        name: 'معتمد قديم',
+        parentId: group.id,
+      );
+      final main = (await ledger.byRole(Roles.mainFund)).id;
+      await ledger.post(
+        EntryDraft(
+          date: Ledger.today(),
+          memo: 'دين علينا',
+          lines: [
+            JournalLine(accountId: main, debit: 900),
+            JournalLine(accountId: old.id, credit: 900),
+          ],
+        ),
+      );
+      await db.raw.insert('acc_parties', {
+        'account_id': old.id,
+        'kind': 'accreditation',
+        'created_at': 'x',
+      });
+      await db.raw.execute(
+        'ALTER TABLE acc_parties DROP COLUMN payable_account_id',
+      );
+      final payGroup = await ledger.byRole(Roles.accreditationsPayable);
+      await db.raw.delete(
+        'acc_accounts',
+        where: 'id = ?',
+        whereArgs: [payGroup.id],
+      );
+      await db.raw.execute('PRAGMA user_version = 7');
+      await db.close();
+
+      db = await AppDatabase.open(path: path, factory: factory);
+      ledger = Ledger(db.raw);
+      await ledger.ensureSeeded();
+      final parties = Parties(ledger, Books(ledger));
+      await parties.ensureSplit();
+      final p = (await parties.ofAccount(old.id))!;
+      expect(p.separate, isTrue);
+      expect(p.toThem, 900);
+      expect(p.toUs, 0);
+      expect(await ledger.balanceOf(main), 900);
+      final a = await parties.add(
+        PartyKind.accreditation,
+        'جديد',
+        opening: -100,
+      );
+      expect(a.toThem, 100);
       await db.close();
       await dir.delete(recursive: true);
     },

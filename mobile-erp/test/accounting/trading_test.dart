@@ -146,7 +146,7 @@ void main() {
       restToId: a.account.id,
     );
     expect(await ledger.balanceOf(main), 1100000);
-    expect(await ledger.balanceOf(a.account.id), -85000);
+    expect(await ledger.balanceOf(a.payable!.id), -85000);
     expect(
       await ledger.balanceOf((await ledger.byRole(Roles.revBrokerage)).id),
       -15000,

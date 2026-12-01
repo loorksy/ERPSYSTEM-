@@ -302,8 +302,9 @@ class StatementRow extends StatelessWidget {
       title: l.memo,
       titleColor: l.reversed || l.kind == EntryKind.reversal ? Tw.ink3 : null,
       subtitle: Text(
-        '${dateLabel(l.date)} · #${l.number}${l.reversed ? ' · مُلغى' : ''}',
+        '${l.lineMemo.isEmpty ? '' : '${l.lineMemo} · '}${dateLabel(l.date)} · #${l.number}${l.reversed ? ' · مُلغى' : ''}',
         maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
       trailing: Column(
         crossAxisAlignment: CrossAxisAlignment.end,

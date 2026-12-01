@@ -57,6 +57,123 @@ class PartyBalance extends StatelessWidget {
   );
 }
 
+/// An accreditation's «لنا» and «علينا», each on its own line.
+class SplitBalance extends StatelessWidget {
+  const SplitBalance(this.p, {super.key});
+  final Party p;
+  @override
+  Widget build(BuildContext context) {
+    Widget line(String label, int v, Color c) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('$label ', style: Ds.secondary.copyWith(fontSize: 12)),
+        Money(v, size: 13.5, color: c),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (p.toUs > 0) line('لنا', p.toUs, Tw.accentInk),
+        if (p.toThem > 0) line('علينا', p.toThem, Tw.danger),
+        if (p.toUs == 0 && p.toThem == 0)
+          Text('مسدَّد', style: Ds.secondary.copyWith(fontSize: 12)),
+      ],
+    );
+  }
+}
+
+/// A party's movements: one account, or an accreditation's «لنا» and
+/// «علينا» merged by date (each line tagged), with the running net.
+Future<({int opening, List<StatementLine> lines})> partyStatement(
+  AppServices s,
+  Party p,
+) async {
+  if (!p.separate) return s.ledger.statement(p.account.id);
+  final a = await s.ledger.statement(p.account.id);
+  final b = await s.ledger.statement(p.payable!.id);
+  final all = [
+    for (final l in a.lines) (l, 'لنا'),
+    for (final l in b.lines) (l, 'علينا'),
+  ]..sort((x, y) {
+    final d = x.$1.date.compareTo(y.$1.date);
+    return d != 0 ? d : x.$1.number.compareTo(y.$1.number);
+  });
+  var running = 0;
+  return (
+    opening: 0,
+    lines: [
+      for (final (l, side) in all)
+        StatementLine(
+          entryId: l.entryId,
+          number: l.number,
+          date: l.date,
+          memo: l.memo,
+          kind: l.kind,
+          debit: l.debit,
+          credit: l.credit,
+          balance: running += l.debit - l.credit,
+          lineMemo: side,
+          reversed: l.reversed,
+        ),
+    ],
+  );
+}
+
+/// «تسوية»: settles «لنا» against «علينا» of an accreditation.
+Future<void> showSettleBucketsSheet(BuildContext context, Party p) async {
+  final max = p.toUs < p.toThem ? p.toUs : p.toThem;
+  final c = TextEditingController(
+    text: formatCentsShort(max).replaceAll(',', ''),
+  );
+  final memo = TextEditingController();
+  await showAppSheet<void>(
+    context,
+    (ctx) => AppSheet(
+      title: 'تسوية — ${p.name}',
+      footer: ErpButton(
+        label: 'تنفيذ التسوية',
+        icon: Icons.compare_arrows,
+        onPressed: () async {
+          final v = parseCents(c.text);
+          if (v == null || v <= 0) {
+            showToast(ctx, 'اكتب المبلغ', ToastType.warning);
+            return;
+          }
+          final ok = await runPosting(
+            ctx,
+            (s) => s.parties.settleBuckets(p.account.id, v, memo: memo.text),
+            done: 'تمت التسوية',
+          );
+          if (ok && ctx.mounted) Navigator.pop(ctx);
+        },
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FigsRow(
+            flat: true,
+            figs: [
+              (formatCentsShort(p.toUs), 'لنا', Tw.accentInk),
+              (formatCentsShort(p.toThem), 'علينا', Tw.danger),
+              (formatCentsShort(max), 'الحد الأقصى', null),
+            ],
+          ),
+          const SheetLabel('مبلغ التسوية'),
+          AmountField(controller: c),
+          const SheetLabel('البيان'),
+          MemoField(controller: memo, hint: 'اختياري'),
+          const Caption(
+            'يُخصم المبلغ من «لنا» ومن «علينا» معًا، دون أي حركة في الصناديق.',
+          ),
+        ],
+      ),
+    ),
+  );
+  c.dispose();
+  memo.dispose();
+}
+
 List<HelpItem> partiesHelp(PartyKind k) => [
   HelpItem(
     '',
@@ -66,10 +183,16 @@ List<HelpItem> partiesHelp(PartyKind k) => [
     '',
     'كل عملية قيد متوازن: «دين لنا» و«دين علينا» يطلبان الحساب المقابل (الصندوق الذي دُفع منه أو قُبض فيه، أو إيراد، أو طرف آخر)، فلا يتغير رصيد من لا شيء.',
   ),
-  const HelpItem(
-    '',
-    'الدين لنا والدين علينا للطرف نفسه يتقاصّان تلقائيًا في حسابه؛ الرصيد الظاهر هو الصافي.',
-  ),
+  if (k.separate)
+    const HelpItem(
+      '',
+      'للمعتمد رصيدان منفصلان كما في نظام الويب: «لنا» (حساب تحت «المعتمدون») و«علينا» (حساب تحت «المعتمدون — علينا»). لا يتقاصّان وحدهما: عند تسجيل مبلغ له وعليه دين لنا تختار «خصم كامل» أو «مخصص» أو «تأجيل»، وزر «تسوية» يخصم أحدهما من الآخر متى شئت.',
+    )
+  else
+    const HelpItem(
+      '',
+      'الدين لنا والدين علينا للطرف نفسه يتقاصّان تلقائيًا في حسابه؛ الرصيد الظاهر هو الصافي.',
+    ),
   if (k == PartyKind.accreditation)
     const HelpItem(
       '',
@@ -175,7 +298,13 @@ class _PartiesPageState extends State<PartiesPage> {
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
-                      children: [PartyBalance(p.balance), const RowChevron()],
+                      children: [
+                        if (p.separate)
+                          SplitBalance(p)
+                        else
+                          PartyBalance(p.balance),
+                        const RowChevron(),
+                      ],
                     ),
                     onTap:
                         () => openPage(
@@ -288,7 +417,15 @@ class PartyPage extends StatelessWidget {
     load:
         (s) async => (
           party: await s.parties.ofAccount(accountId),
-          st: await s.ledger.statement(accountId),
+          st: await partyStatement(
+            s,
+            (await s.parties.ofAccount(accountId)) ??
+                Party(
+                  id: 0,
+                  kind: PartyKind.customer,
+                  account: (await s.ledger.account(accountId))!,
+                ),
+          ),
         ),
     build: (context, data, reload) {
       final d =
@@ -362,21 +499,36 @@ class PartyPage extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 14),
-              Text(
-                p.balance > 0
-                    ? 'لنا عنده'
-                    : (p.balance < 0 ? 'علينا له' : 'الرصيد'),
-                style: Ds.secondary,
-              ),
-              Money(
-                p.balance.abs(),
-                size: 30,
-                weight: FontWeight.w800,
-                color:
-                    p.balance > 0
-                        ? Tw.accentInk
-                        : (p.balance < 0 ? Tw.danger : null),
-              ),
+              if (p.separate)
+                FigsRow(
+                  flat: true,
+                  figs: [
+                    (formatCentsShort(p.toUs), 'لنا عنده', Tw.accentInk),
+                    (
+                      formatCentsShort(p.toThem),
+                      'علينا له',
+                      p.toThem > 0 ? Tw.danger : null,
+                    ),
+                    (formatCentsShort(p.net), 'الصافي', null),
+                  ],
+                )
+              else ...[
+                Text(
+                  p.balance > 0
+                      ? 'لنا عنده'
+                      : (p.balance < 0 ? 'علينا له' : 'الرصيد'),
+                  style: Ds.secondary,
+                ),
+                Money(
+                  p.balance.abs(),
+                  size: 30,
+                  weight: FontWeight.w800,
+                  color:
+                      p.balance > 0
+                          ? Tw.accentInk
+                          : (p.balance < 0 ? Tw.danger : null),
+                ),
+              ],
               const SizedBox(height: 14),
               Wrap(
                 spacing: 8,
@@ -387,6 +539,24 @@ class PartyPage extends StatelessWidget {
                       avatar: Icon(op.icon, size: 18, color: Tw.accentInk),
                       label: Text(op.label),
                       onPressed: () => showPartyOpSheet(context, p, op),
+                    ),
+                  if (p.separate)
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.compare_arrows,
+                        size: 18,
+                        color:
+                            p.toUs > 0 && p.toThem > 0 ? Tw.accentInk : Tw.ink3,
+                      ),
+                      label: const Text('تسوية'),
+                      onPressed:
+                          p.toUs > 0 && p.toThem > 0
+                              ? () => showSettleBucketsSheet(context, p)
+                              : () => showToast(
+                                context,
+                                'التسوية عند وجود دين لنا ودين علينا معًا',
+                                ToastType.info,
+                              ),
                     ),
                 ],
               ),
@@ -402,11 +572,26 @@ class PartyPage extends StatelessWidget {
               subtitle: p.note.isEmpty ? null : p.note,
               onTap: () => showEditPartySheet(context, p),
             ),
-            HubRow(
-              icon: Icons.receipt_long_outlined,
-              title: 'كشف حساب بفترة',
-              onTap: () => openPage(context, StatementPage(account: p.account)),
-            ),
+            if (p.separate) ...[
+              HubRow(
+                icon: Icons.receipt_long_outlined,
+                title: 'كشف «لنا» بفترة',
+                onTap:
+                    () => openPage(context, StatementPage(account: p.account)),
+              ),
+              HubRow(
+                icon: Icons.receipt_long_outlined,
+                title: 'كشف «علينا» بفترة',
+                onTap:
+                    () => openPage(context, StatementPage(account: p.payable!)),
+              ),
+            ] else
+              HubRow(
+                icon: Icons.receipt_long_outlined,
+                title: 'كشف حساب بفترة',
+                onTap:
+                    () => openPage(context, StatementPage(account: p.account)),
+              ),
             HubRow(
               icon:
                   p.account.archived
@@ -466,7 +651,45 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
   bool _payNow = false;
   bool _busy = false;
 
+  /// «خصم كامل» 0 / «مخصص» 1 / «تأجيل» 2; −1 not chosen yet.
+  int _offsetMode = -1;
+  final _offsetCtrl = TextEditingController();
+
   PartyOp get op => widget.op;
+
+  /// The web ERP's receivable-offset choice: something is credited to an
+  /// accreditation that owes us.
+  bool get _asksOffset =>
+      party.separate &&
+      party.toUs > 0 &&
+      const {
+        PartyOp.salary,
+        PartyOp.debtToThem,
+        PartyOp.receive,
+        PartyOp.returned,
+        PartyOp.transfer,
+      }.contains(op);
+
+  /// The part of the amount the offset can take.
+  int get _offsetBase {
+    final a = AmountField.cents(_amount) ?? 0;
+    if (op == PartyOp.salary) {
+      return a - percentOf(a, parsePercentBp(_pct.text) ?? 0);
+    }
+    return a;
+  }
+
+  int? get _offset {
+    if (!_asksOffset) return null;
+    final full = party.toUs < _offsetBase ? party.toUs : _offsetBase;
+    return switch (_offsetMode) {
+      0 => full < 0 ? 0 : full,
+      1 => parseCents(_offsetCtrl.text),
+      2 => 0,
+      _ => null,
+    };
+  }
+
   Party get party => widget.party;
 
   bool get _usesFund =>
@@ -506,6 +729,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
     _pct.dispose();
     _memo.dispose();
     _cycle.dispose();
+    _offsetCtrl.dispose();
     super.dispose();
   }
 
@@ -539,7 +763,10 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
       'من حـ/ المقابل إلى حـ/ ${party.name}. اختر الصندوق إن أودع لدينا نقدًا. نسبة الخصم (اختيارية) ربح لنا ويبقى علينا الصافي.',
     PartyOp.receive => 'من حـ/ الصندوق إلى حـ/ ${party.name}.',
     PartyOp.returned => 'مرتجع: مبلغ عاد من ${party.name} إلى الصندوق.',
-    PartyOp.pay => 'من حـ/ ${party.name} إلى حـ/ الصندوق.',
+    PartyOp.pay =>
+      party.separate
+          ? 'يسدّد ما علينا له أولًا، والزائد يصبح دينًا لنا عليه.'
+          : 'من حـ/ ${party.name} إلى حـ/ الصندوق.',
     PartyOp.transfer => 'ينقص ما لنا عند ${party.name} ويزيد عند الطرف الآخر.',
     PartyOp.reward =>
       'مصروف مكافأة يُضاف لحساب ${party.name}، ويُدفع الآن من صندوق إن اخترت.',
@@ -548,20 +775,34 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
   Widget? _preview() {
     final a = AmountField.cents(_amount) ?? 0;
     final bp = parsePercentBp(_pct.text) ?? 0;
-    if (a <= 0 || bp <= 0) return null;
-    final cut = percentOf(a, bp);
-    final (l1, l2) = switch (op) {
-      PartyOp.salary => ('وساطة لنا', 'علينا للمعتمد'),
-      PartyOp.share => ('حصة الشركة', 'حصة الوكالة'),
-      _ => ('ربح الخصم', 'علينا (الصافي)'),
-    };
-    return FigsRow(
-      flat: true,
-      figs: [
-        (formatCentsShort(cut), l1, Tw.accentInk),
-        (formatCentsShort(a - cut), l2, null),
-      ],
-    );
+    final off = _offset ?? 0;
+    if (a <= 0 || (bp <= 0 && off <= 0)) return null;
+    final figs = <(String, String, Color?)>[];
+    switch (op) {
+      case PartyOp.salary:
+        final b = percentOf(a, bp);
+        if (b > 0) figs.add((formatCentsShort(b), 'وساطة لنا', Tw.accentInk));
+        if (off > 0) figs.add((formatCentsShort(off), 'خصم من دين لنا', null));
+        figs.add((formatCentsShort(a - b - off), 'علينا للمعتمد', null));
+      case PartyOp.share:
+        final c = percentOf(a, bp);
+        figs.add((formatCentsShort(c), 'حصة الشركة', Tw.accentInk));
+        figs.add((formatCentsShort(a - c), 'حصة الوكالة', null));
+      case PartyOp.debtToThem:
+        final rest = a - off;
+        final d = percentOf(rest, bp);
+        if (off > 0) figs.add((formatCentsShort(off), 'خصم من دين لنا', null));
+        if (d > 0) figs.add((formatCentsShort(d), 'ربح الخصم', Tw.accentInk));
+        figs.add((formatCentsShort(rest - d), 'علينا (الصافي)', null));
+      default:
+        figs.add((formatCentsShort(off), 'خصم من دين لنا', null));
+        figs.add((
+          formatCentsShort(a - off),
+          op == PartyOp.transfer ? 'علينا له' : 'إيداع علينا',
+          null,
+        ));
+    }
+    return FigsRow(flat: true, figs: figs);
   }
 
   Future<void> _save() async {
@@ -587,6 +828,11 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
       showToast(context, 'اختر الطرف المحوَّل إليه', ToastType.warning);
       return;
     }
+    final offset = _offset;
+    if (_asksOffset && offset == null) {
+      showToast(context, Parties.offsetRequired, ToastType.warning);
+      return;
+    }
     final id = party.account.id;
     final memo = _memo.text;
     setState(() => _busy = true);
@@ -598,6 +844,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
           amount,
           fundId: _fund!.id,
           brokerageBp: bp,
+          offset: offset,
           memo: memo,
           date: _date,
         ),
@@ -622,6 +869,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
           amount,
           counterId: _counter!.id,
           discountBp: bp,
+          offset: offset,
           memo: memo,
           date: _date,
         ),
@@ -629,6 +877,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
           id,
           amount,
           fundId: _fund!.id,
+          offset: offset,
           memo: memo,
           date: _date,
         ),
@@ -636,6 +885,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
           id,
           amount,
           fundId: _fund!.id,
+          offset: offset,
           memo: memo,
           date: _date,
           returned: true,
@@ -651,6 +901,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
           id,
           _target!.id,
           amount,
+          offset: offset,
           memo: memo,
           date: _date,
         ),
@@ -670,7 +921,7 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final preview = _usesPct ? _preview() : null;
+    final preview = _usesPct || _asksOffset ? _preview() : null;
     return AppSheet(
       title: '${op.label} — ${party.name}',
       footer: ErpButton(
@@ -707,6 +958,36 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
               onChanged: (_) => setState(() {}),
             ),
           ],
+          if (_asksOffset) ...[
+            SheetLabel(
+              'عليه دين لنا ${formatCents(party.toUs)}: هل يُخصم من هذا المبلغ؟',
+            ),
+            SegmentedChoice(
+              options: const ['خصم كامل', 'مخصص', 'تأجيل'],
+              selected: _offsetMode,
+              onChanged: (i) => setState(() => _offsetMode = i),
+            ),
+            if (_offsetMode == 1) ...[
+              const SizedBox(height: 8),
+              ErpTextField(
+                controller: _offsetCtrl,
+                hint: 'المبلغ المخصوم من دين لنا',
+                ltr: true,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ],
+            Caption(switch (_offsetMode) {
+              0 =>
+                'يُسدَّد دين لنا من هذا المبلغ بقدر ما يغطّي، والباقي «علينا».',
+              1 => 'يُخصم المبلغ المكتوب من دين لنا، والباقي «علينا».',
+              2 =>
+                'تأجيل: يبقى دين لنا كما هو، ويُسجَّل المبلغ كله «علينا». يظهر الاثنان معًا في ملفه حتى تسوّيهما.',
+              _ => 'اختر قبل التسجيل.',
+            }),
+          ],
           if (preview != null) ...[const SizedBox(height: 10), preview],
           const SheetLabel('التفاصيل'),
           FormRows(
@@ -741,7 +1022,10 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
                         context,
                         title: _counterTitle,
                         selectedId: _counter?.id,
-                        where: (a) => a.id != party.account.id,
+                        where:
+                            (a) =>
+                                a.id != party.account.id &&
+                                a.id != party.payable?.id,
                       );
                       if (a != null) setState(() => _counter = a);
                     },
@@ -766,7 +1050,9 @@ class _PartyOpSheetState extends State<_PartyOpSheet> {
                         selectedId: _target?.id,
                         where:
                             (a) =>
-                                a.id != party.account.id && ids.contains(a.id),
+                                a.id != party.account.id &&
+                                a.id != party.payable?.id &&
+                                ids.contains(a.id),
                       );
                       if (a != null) setState(() => _target = a);
                     },

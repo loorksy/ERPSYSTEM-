@@ -256,6 +256,11 @@ abstract final class Roles {
   // Stage 2–3: the parties' groups (a current account per party: a debit
   // balance is «لنا», a credit balance «علينا»).
   static const accreditations = 'accreditations';
+
+  /// «علينا» of the accreditations: a liability account per accreditation,
+  /// kept apart from its «لنا» (owner's decision, 2026-11-23: like the
+  /// web ERP, the two are not netted until the user settles them).
+  static const accreditationsPayable = 'accreditations_payable';
   static const transferCompanies = 'transfer_companies';
   static const subAgencies = 'sub_agencies';
   static const carriers = 'carriers';
@@ -273,6 +278,7 @@ abstract final class Roles {
     receivables,
     payables,
     accreditations,
+    accreditationsPayable,
     transferCompanies,
     subAgencies,
     carriers,
@@ -336,6 +342,14 @@ const List<SeedAccount> defaultChart = [
     '2',
     true,
     Roles.salariesPayable,
+  ),
+  (
+    '23',
+    'المعتمدون — علينا',
+    AccountType.liability,
+    '2',
+    true,
+    Roles.accreditationsPayable,
   ),
   ('3', 'حقوق الملكية', AccountType.equity, null, true, null),
   ('31', 'رأس المال', AccountType.equity, '3', false, Roles.capital),

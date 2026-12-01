@@ -84,7 +84,7 @@ void main() {
       accreditationId: acc.account.id,
     );
     expect(await ledger.balanceOf(main), 25050);
-    expect(await ledger.balanceOf(acc.account.id), -22545);
+    expect(await ledger.balanceOf(acc.payable!.id), -22545);
     expect(
       await ledger.balanceOf(
         (await ledger.byRole(Roles.revTransferDiscount)).id,
@@ -99,7 +99,7 @@ void main() {
       discount: 3000,
     );
     expect(await ledger.balanceOf(main), 30000);
-    expect(await ledger.balanceOf(acc.account.id), -27000);
+    expect(await ledger.balanceOf(acc.payable!.id), -27000);
     expect(
       (await posting.posted(cycleId, CyclePart.agent))!.meta['salaries'],
       30000,

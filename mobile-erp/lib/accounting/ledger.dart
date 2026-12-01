@@ -106,7 +106,8 @@ class Ledger {
       percent INTEGER NOT NULL DEFAULT 0,
       note TEXT,
       pinned INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL)''');
+      created_at TEXT NOT NULL,
+      payable_account_id INTEGER REFERENCES acc_accounts(id))''');
     await db.execute('''CREATE TABLE acc_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_id INTEGER NOT NULL UNIQUE REFERENCES acc_accounts(id),
@@ -123,6 +124,11 @@ class Ledger {
     await db.execute('CREATE INDEX acc_stock_item ON acc_stock_moves(item_id)');
     await db.execute('CREATE INDEX acc_entries_ref ON acc_entries(ref)');
   }
+
+  /// Schema 8: an accreditation's «علينا» account, apart from its «لنا».
+  static Future<void> upgradeTo8(DatabaseExecutor db) => db.execute(
+    'ALTER TABLE acc_parties ADD COLUMN payable_account_id INTEGER REFERENCES acc_accounts(id)',
+  );
 
   /// From schema 6: entry details ([JournalEntry.meta]) and the v7 tables.
   static Future<void> upgradeTo7(DatabaseExecutor db) async {

@@ -880,14 +880,19 @@ class FigsRow extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    Text(
-                      figs[i].$1,
-                      textDirection: TextDirection.ltr,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        height: 1.3,
-                        color: figs[i].$3 ?? Tw.ink,
+                    // Long amounts shrink instead of wrapping.
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        figs[i].$1,
+                        textDirection: TextDirection.ltr,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                          height: 1.3,
+                          color: figs[i].$3 ?? Tw.ink,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 2),

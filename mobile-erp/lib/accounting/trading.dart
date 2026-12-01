@@ -439,6 +439,7 @@ class Trading {
     final profit = percentOf(amount, pctBp);
     final rest = amount - profit;
     final rev = await ledger.byRole(Roles.revBrokerage);
+    final owed = await Parties.owedAccount(ledger.db, restToId);
     return ledger.post(
       EntryDraft(
         date: date ?? Ledger.today(),
@@ -458,7 +459,7 @@ class Trading {
         lines: [
           JournalLine(accountId: fundId, debit: amount),
           if (profit > 0) JournalLine(accountId: rev.id, credit: profit),
-          if (rest > 0) JournalLine(accountId: restToId, credit: rest),
+          if (rest > 0) JournalLine(accountId: owed, credit: rest),
         ],
       ),
     );

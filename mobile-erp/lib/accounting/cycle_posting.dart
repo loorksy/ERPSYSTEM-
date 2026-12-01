@@ -157,6 +157,8 @@ class CyclePosting {
     if (s <= 0) throw LedgerException('لا رواتب في جدول الوكيل لهذه الدورة');
     if (d < 0 || d > s) throw LedgerException('الخصم بين 0 ومجموع الرواتب');
     final rev = await ledger.byRole(Roles.revTransferDiscount);
+    // An accreditation's salaries are owed to it: its «علينا» account.
+    final owed = await Parties.owedAccount(ledger.db, accreditationId);
     return _replace(
       cycleId,
       CyclePart.agent,
@@ -177,7 +179,7 @@ class CyclePosting {
           JournalLine(accountId: receivedInId, debit: s),
           if (s - d > 0)
             JournalLine(
-              accountId: accreditationId,
+              accountId: owed,
               credit: s - d,
               memo: 'الرواتب بعد الخصم',
             ),
