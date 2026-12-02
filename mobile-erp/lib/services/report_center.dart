@@ -524,7 +524,11 @@ class ReportCenter {
         ('التاريخ', _d(e.date)),
         ('النوع', EntryKind.label(e.kind)),
       ],
-      words: amountInWords(e.total, currency: currencyName(base)),
+      words: amountInWords(
+        e.total,
+        currency: currencyName(base),
+        subunit: currencyInfo(base)?.subunit,
+      ),
       tables: [
         PdfTable(
           title: e.memo,

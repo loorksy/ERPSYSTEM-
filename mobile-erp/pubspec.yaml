@@ -1,7 +1,7 @@
 name: lork_erp
 description: LorkERP — نظام محاسبي متكامل على الهاتف (قيد مزدوج، شجرة حسابات، صناديق، تدقيق الرواتب).
 publish_to: 'none'
-version: 1.1.0+4
+version: 1.1.1+5
 environment:
   sdk: '>=3.7.0 <4.0.0'
 dependencies:
@@ -22,6 +22,8 @@ dependencies:
   workmanager: ^0.10.10
   pdf: ^3.12.0
   local_auth: ^3.0.2
+  printing: ^5.14.3
+  share_plus: ^12.0.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -31,6 +33,8 @@ flutter:
   uses-material-design: true
   assets:
     - assets/brand/logo.png
+    - assets/fonts/pdf/TajawalLorkPDF-Regular.ttf
+    - assets/fonts/pdf/TajawalLorkPDF-Bold.ttf
   fonts:
     - family: Tajawal
       fonts:

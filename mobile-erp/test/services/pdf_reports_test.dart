@@ -39,12 +39,12 @@ void main() {
     final pdf = PdfReports(
       pw.Font.ttf(
         File(
-          'assets/fonts/Tajawal-Regular.ttf',
+          'assets/fonts/pdf/TajawalLorkPDF-Regular.ttf',
         ).readAsBytesSync().buffer.asByteData(),
       ),
       pw.Font.ttf(
         File(
-          'assets/fonts/Tajawal-Bold.ttf',
+          'assets/fonts/pdf/TajawalLorkPDF-Bold.ttf',
         ).readAsBytesSync().buffer.asByteData(),
       ),
     );

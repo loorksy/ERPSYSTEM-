@@ -4,23 +4,31 @@
 library;
 
 class CurrencyInfo {
-  const CurrencyInfo(this.code, this.name, this.symbol);
+  const CurrencyInfo(this.code, this.name, this.symbol, [this.subunit]);
   final String code;
   final String name;
   final String symbol;
+
+  /// The hundredth's name for «التفقيط»: (1, 2, 3–10, 11–99), e.g.
+  /// (سنت، سنتان، سنتات، سنتًا).
+  final (String, String, String, String)? subunit;
 }
 
+const _cent = ('سنت', 'سنتان', 'سنتات', 'سنتًا');
+const _qirsh = ('قرش', 'قرشان', 'قروش', 'قرشًا');
+const _fils = ('فلس', 'فلسان', 'فلوس', 'فلسًا');
+
 const currencies = [
-  CurrencyInfo('USD', 'دولار أمريكي', r'$'),
-  CurrencyInfo('TRY', 'ليرة تركية', '₺'),
-  CurrencyInfo('SYP', 'ليرة سورية', 'ل.س'),
-  CurrencyInfo('EUR', 'يورو', '€'),
-  CurrencyInfo('SAR', 'ريال سعودي', 'ر.س'),
-  CurrencyInfo('AED', 'درهم إماراتي', 'د.إ'),
-  CurrencyInfo('IQD', 'دينار عراقي', 'د.ع'),
-  CurrencyInfo('JOD', 'دينار أردني', 'د.أ'),
-  CurrencyInfo('EGP', 'جنيه مصري', 'ج.م'),
-  CurrencyInfo('LBP', 'ليرة لبنانية', 'ل.ل'),
+  CurrencyInfo('USD', 'دولار أمريكي', r'$', _cent),
+  CurrencyInfo('TRY', 'ليرة تركية', '₺', _qirsh),
+  CurrencyInfo('SYP', 'ليرة سورية', 'ل.س', _qirsh),
+  CurrencyInfo('EUR', 'يورو', '€', _cent),
+  CurrencyInfo('SAR', 'ريال سعودي', 'ر.س', ('هللة', 'هللتان', 'هللات', 'هللة')),
+  CurrencyInfo('AED', 'درهم إماراتي', 'د.إ', _fils),
+  CurrencyInfo('IQD', 'دينار عراقي', 'د.ع', _fils),
+  CurrencyInfo('JOD', 'دينار أردني', 'د.أ', _fils),
+  CurrencyInfo('EGP', 'جنيه مصري', 'ج.م', _qirsh),
+  CurrencyInfo('LBP', 'ليرة لبنانية', 'ل.ل', _qirsh),
 ];
 
 CurrencyInfo? currencyInfo(String code) {

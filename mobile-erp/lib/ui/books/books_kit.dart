@@ -1,7 +1,6 @@
 // Flutter 3.50 deprecates its bundled Material exports; keep the SDK widgets.
 // ignore_for_file: deprecated_member_use
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../accounting/books.dart';
@@ -10,8 +9,8 @@ import '../../accounting/currencies.dart';
 import '../../accounting/ledger.dart';
 import '../../accounting/money.dart';
 import '../../app_services.dart';
-import '../../services/excel_report.dart';
 import '../../services/pdf_reports.dart';
+import 'report_preview.dart';
 import '../erp_theme.dart';
 import '../erp_widgets.dart';
 import '../help.dart';
@@ -774,39 +773,17 @@ Future<void> showEntrySheet(BuildContext context, int entryId) async {
             ),
           ],
           const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: ErpButton(
-                  label: 'طباعة السند',
-                  icon: Icons.print_outlined,
-                  height: 40,
-                  kind: ErpButtonKind.indigoSoft,
-                  onPressed:
-                      () => exportReport(
-                        ctx,
-                        'سند ${e.number}',
-                        (s) => s.reportCenter.voucher(e.id, s.workspace.name),
-                      ),
+          ErpButton(
+            label: 'معاينة السند (طباعة، حفظ، إرسال)',
+            icon: Icons.print_outlined,
+            height: 42,
+            kind: ErpButtonKind.indigoSoft,
+            onPressed:
+                () => exportReport(
+                  ctx,
+                  'سند ${e.number}',
+                  (s) => s.reportCenter.voucher(e.id, s.workspace.name),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ErpButton(
-                  label: 'Excel',
-                  icon: Icons.grid_on_outlined,
-                  height: 40,
-                  kind: ErpButtonKind.soft,
-                  onPressed:
-                      () => exportReport(
-                        ctx,
-                        'سند ${e.number}',
-                        (s) => s.reportCenter.voucher(e.id, s.workspace.name),
-                        excel: true,
-                      ),
-                ),
-              ),
-            ],
           ),
           const SheetLabel('السطور'),
           FormRows(
@@ -895,42 +872,17 @@ class HubRow extends StatelessWidget {
   );
 }
 
-/// Builds [doc] as a PDF or an Excel file and lets the user save it.
+/// Opens the preview of a report (PDF or Excel); it is saved or sent
+/// from there.
 Future<void> exportReport(
   BuildContext context,
   String name,
   Future<ReportDoc> Function(AppServices s) doc, {
   bool excel = false,
-}) async {
-  final s = AppScope.read(context);
-  try {
-    final d = await doc(s);
-    final bytes =
-        excel ? excelReport(d) : await (await PdfReports.load()).render(d);
-    final safe = '$name ${s.workspace.name} ${Ledger.today()}'.replaceAll(
-      RegExp(r'[\\/:*?"<>|]'),
-      '_',
-    );
-    final saved = await FilePicker.platform.saveFile(
-      dialogTitle: 'حفظ التقرير',
-      fileName: '$safe.${excel ? 'xlsx' : 'pdf'}',
-      type: FileType.custom,
-      allowedExtensions: [excel ? 'xlsx' : 'pdf'],
-      bytes: bytes,
-    );
-    if (saved != null && context.mounted) {
-      showToast(context, 'حُفظ التقرير', ToastType.success);
-    }
-  } on LedgerException catch (e) {
-    if (context.mounted) showToast(context, e.message, ToastType.error);
-  } catch (e) {
-    if (context.mounted) {
-      showToast(context, 'تعذر إنشاء التقرير: $e', ToastType.error);
-    }
-  }
-}
+}) => previewReport(context, name, doc, excel: excel);
 
-/// The «تصدير» header button: the report as PDF or Excel.
+/// The «تصدير» header button: opens the report's preview (PDF or Excel),
+/// where it is saved or sent.
 class ExportButton extends StatefulWidget {
   const ExportButton({super.key, required this.name, required this.doc});
   final String name;
@@ -942,9 +894,9 @@ class ExportButton extends StatefulWidget {
 class _ExportButtonState extends State<ExportButton> {
   bool _busy = false;
 
-  Future<void> _go(bool excel) async {
+  Future<void> _go() async {
     setState(() => _busy = true);
-    await exportReport(context, widget.name, widget.doc, excel: excel);
+    await previewReport(context, widget.name, widget.doc);
     if (mounted) setState(() => _busy = false);
   }
 
@@ -959,32 +911,9 @@ class _ExportButtonState extends State<ExportButton> {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
           )
-          : PopupMenuButton<bool>(
-            tooltip: 'تصدير',
+          : IconButton(
+            tooltip: 'معاينة وتصدير',
+            onPressed: _go,
             icon: Icon(Icons.ios_share, size: 22, color: Tw.ink2),
-            onSelected: _go,
-            itemBuilder:
-                (_) => [
-                  PopupMenuItem(
-                    value: false,
-                    child: Row(
-                      children: [
-                        Icon(Icons.picture_as_pdf_outlined, color: Tw.ink2),
-                        const SizedBox(width: 10),
-                        const Text('PDF'),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: true,
-                    child: Row(
-                      children: [
-                        Icon(Icons.grid_on_outlined, color: Tw.ink2),
-                        const SizedBox(width: 10),
-                        const Text('Excel'),
-                      ],
-                    ),
-                  ),
-                ],
           );
 }

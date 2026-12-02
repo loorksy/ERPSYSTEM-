@@ -66,7 +66,10 @@
   - غيّر الأسطر عبر `Deferred` فقط (`rebuild`، `deduct`، `addToMember`، `merge`)، ثم `sync()` يسجّل الفرق مقابل المعتمد الرئيسي.
   - ما يُكتب في الحساب مع السطر في القيد نفسه (المكافأة) لا يحتاج `sync`.
   - `rebuild` يحترم ما أُخذ أو دُمج من الدورة (`acc_member_events`). لا تحذف الأحداث.
-- **التقارير:** كل تقرير جديد `ReportDoc` في `ReportCenter` أو `ReportDocs`. يُعرض بـ`ExportButton` في رأس الصفحة أو بـ`exportReport` (PDF وExcel). لا ترسم PDF في الشاشة نفسها.
+- **التقارير:** كل تقرير جديد `ReportDoc` في `ReportCenter` أو `ReportDocs`. يُعرض بـ`ExportButton` في رأس الصفحة، أو بـ`exportReport` / `previewReport`. لا ترسم PDF في الشاشة نفسها.
+  - **لا يخرج تقرير دون معاينة** (طلب المالك، 1.1.1): كل حفظ أو إرسال يمر بصفحة `ReportPreviewPage`. لا تستدعِ `saveFile` أو المشاركة مباشرة لتقرير.
+  - **في PDF** لا تفرض `TextDirection.ltr` على نص قد يكون عربيًا. استعمل `textDirectionOf`: العربي من اليسار يُطبع مقلوبًا ويفسد تشكيل الخط في بقية المستند.
+  - **خط PDF** هو `assets/fonts/pdf/TajawalLorkPDF-*` لا Tajawal الأصلي، وإلا تختفي مسافات بين كلمات عربية. إن تغيّر Tajawal أعد توليده بـ`python3 tool/make_pdf_fonts.py`.
 - **قفل التطبيق** (`AppHost.lock`، `services/app_lock.dart`):
   - الإعدادات في `kv` السجل لكل التطبيق، والرمز تجزئة مملّحة فقط.
   - `LockGate` في `MaterialApp.builder` بـ`Overlay` خاص.

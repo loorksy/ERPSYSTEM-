@@ -753,7 +753,7 @@ const reportCenterHelp = [
   ),
   HelpItem(
     '',
-    'كل تقرير يُحفظ ملف PDF للطباعة والمشاركة أو ملف Excel للتعديل والجمع. القوائم المالية (الدخل، الميزانية، الميزان) وكشوف الحسابات لها زر «تصدير» في أعلى صفحتها.',
+    'اضغط تقريرًا لمعاينته أولًا: PDF بصفحاته أو Excel جدولًا، ثم «حفظ» أو «إرسال». القوائم المالية (الدخل، الميزانية، الميزان) وكشوف الحسابات لها زر «معاينة وتصدير» في أعلى صفحتها.',
   ),
 ];
 
@@ -781,18 +781,11 @@ class _ReportsCenterPageState extends State<ReportsCenterPage> {
     trailing: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
-          tooltip: 'PDF',
-          icon: Icon(Icons.picture_as_pdf_outlined, color: Tw.ink2),
-          onPressed: () => exportReport(context, title, doc),
-        ),
-        IconButton(
-          tooltip: 'Excel',
-          icon: Icon(Icons.grid_on_outlined, color: Tw.ink2),
-          onPressed: () => exportReport(context, title, doc, excel: true),
-        ),
+        Icon(Icons.visibility_outlined, size: 20, color: Tw.ink3),
+        const RowChevron(),
       ],
     ),
+    onTap: () => exportReport(context, title, doc),
   );
 
   @override

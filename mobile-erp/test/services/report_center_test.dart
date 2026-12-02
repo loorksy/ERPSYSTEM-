@@ -4,6 +4,7 @@ import 'package:excel/excel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lork_erp/accounting/books.dart';
 import 'package:lork_erp/accounting/chart.dart';
+import 'package:lork_erp/accounting/currencies.dart';
 import 'package:lork_erp/accounting/cycle_posting.dart';
 import 'package:lork_erp/accounting/deferred.dart';
 import 'package:lork_erp/accounting/ledger.dart';
@@ -38,6 +39,20 @@ void main() {
       amountInWords(125050, currency: 'دولار أمريكي'),
       'فقط ألف ومئتان وخمسون دولار أمريكي و50/100 لا غير',
     );
+    final cent = currencyInfo('USD')!.subunit;
+    expect(
+      amountInWords(125050, currency: 'دولار أمريكي', subunit: cent),
+      'فقط ألف ومئتان وخمسون دولار أمريكي وخمسون سنتًا لا غير',
+    );
+    expect(
+      amountInWords(
+        1205,
+        currency: 'ليرة تركية',
+        subunit: currencyInfo('TRY')!.subunit,
+      ),
+      'فقط اثنا عشر ليرة تركية وخمسة قروش لا غير',
+    );
+    expect(amountInWords(300, subunit: cent), 'فقط ثلاثة لا غير');
   });
 
   test('the report center builds every report, as PDF and Excel', () async {
@@ -106,6 +121,7 @@ void main() {
     final voucher = docs.last;
     expect(voucher.title, 'سند قبض رقم ${receipt.number}');
     expect(voucher.words, contains('ألف ومئتان وخمسون'));
+    expect(voucher.words, contains('وخمسون سنتًا'));
     final recon = docs[4];
     final checks = recon.tables.last.rows;
     expect(checks.first.last, contains('✓'));
@@ -113,12 +129,12 @@ void main() {
     final pdf = PdfReports(
       pw.Font.ttf(
         File(
-          'assets/fonts/Tajawal-Regular.ttf',
+          'assets/fonts/pdf/TajawalLorkPDF-Regular.ttf',
         ).readAsBytesSync().buffer.asByteData(),
       ),
       pw.Font.ttf(
         File(
-          'assets/fonts/Tajawal-Bold.ttf',
+          'assets/fonts/pdf/TajawalLorkPDF-Bold.ttf',
         ).readAsBytesSync().buffer.asByteData(),
       ),
     );

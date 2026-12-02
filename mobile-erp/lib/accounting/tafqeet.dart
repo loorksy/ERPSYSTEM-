@@ -100,11 +100,29 @@ String arabicNumberWords(int n) {
   return parts.join(' و');
 }
 
-/// «فقط ألف ومئتان وخمسون دولار أمريكي و50/100 لا غير».
-String amountInWords(int cents, {String currency = ''}) {
+/// «فقط ألف ومئتان وخمسون دولار أمريكي وخمسون سنتًا لا غير». Without a
+/// [subunit] the hundredths are written «و50/100».
+String amountInWords(
+  int cents, {
+  String currency = '',
+  (String, String, String, String)? subunit,
+}) {
   final whole = cents.abs() ~/ 100;
   final frac = cents.abs() % 100;
   final cur = currency.trim().isEmpty ? '' : ' ${currency.trim()}';
-  final f = frac == 0 ? '' : ' و${frac.toString().padLeft(2, '0')}/100';
+  final String f;
+  if (frac == 0) {
+    f = '';
+  } else if (subunit == null) {
+    f = ' و${frac.toString().padLeft(2, '0')}/100';
+  } else {
+    final (one, two, few, many) = subunit;
+    f = switch (frac) {
+      1 => ' و$one واحد',
+      2 => ' و$two',
+      <= 10 => ' و${arabicNumberWords(frac)} $few',
+      _ => ' و${arabicNumberWords(frac)} $many',
+    };
+  }
   return 'فقط ${arabicNumberWords(whole)}$cur$f لا غير';
 }

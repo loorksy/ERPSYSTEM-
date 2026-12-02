@@ -13,7 +13,18 @@ import 'report_docs.dart';
 export 'report_doc.dart';
 export 'report_docs.dart';
 
-/// A4 Arabic reports (right to left, Tajawal): statements and the
+/// Right to left for text with Arabic letters, left to right for amounts,
+/// codes and Latin text. (The pdf package shapes Arabic only right to
+/// left: Arabic laid out left to right comes out reversed and spoils the
+/// font's shaping for the rest of the document.)
+pw.TextDirection textDirectionOf(String s) =>
+    RegExp(
+          r'[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]',
+        ).hasMatch(s)
+        ? pw.TextDirection.rtl
+        : pw.TextDirection.ltr;
+
+/// A4 Arabic reports (right to left, Tajawal for PDF): statements and the
 /// financial statements, for sharing or printing (the web ERP's PDF suite).
 class PdfReports {
   PdfReports(this.regular, this.bold);
@@ -25,8 +36,12 @@ class PdfReports {
   /// The app's own font from the assets.
   static Future<PdfReports> load() async {
     if (_cached != null) return _cached!;
-    final r = await rootBundle.load('assets/fonts/Tajawal-Regular.ttf');
-    final b = await rootBundle.load('assets/fonts/Tajawal-Bold.ttf');
+    // Tajawal with glyph boxes the pdf package lays out right to left
+    // without moving words (tool/make_pdf_fonts.py).
+    final r = await rootBundle.load(
+      'assets/fonts/pdf/TajawalLorkPDF-Regular.ttf',
+    );
+    final b = await rootBundle.load('assets/fonts/pdf/TajawalLorkPDF-Bold.ttf');
     return _cached = PdfReports(pw.Font.ttf(r), pw.Font.ttf(b));
   }
 
@@ -110,7 +125,7 @@ class PdfReports {
                               pw.Text(
                                 value,
                                 style: st(13, b: true),
-                                textDirection: pw.TextDirection.ltr,
+                                textDirection: textDirectionOf(value),
                               ),
                               pw.SizedBox(height: 2),
                               pw.Text(label, style: st(9, color: _ink2)),
@@ -179,20 +194,23 @@ class PdfReports {
   ) {
     final n = t.headers.length;
     final widths = t.widths ?? [3, for (var i = 1; i < n; i++) 1.4];
-    bool numeric(int i) => i > 0;
-    pw.Widget cell(String s, int i, {bool head = false, bool b = false}) =>
-        pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4.5),
-          child: pw.Text(
-            s,
-            style: st(head ? 9 : 9.5, b: head || b, color: head ? _ink2 : _ink),
-            textAlign: numeric(i) ? pw.TextAlign.left : pw.TextAlign.right,
-            textDirection:
-                numeric(i) && !head
-                    ? pw.TextDirection.ltr
-                    : pw.TextDirection.rtl,
-          ),
-        );
+    // Amounts and codes are left to right; any Arabic text (a name, a
+    // kind, a date with an Arabic month) stays right to left.
+    pw.Widget cell(String s, int i, {bool head = false, bool b = false}) {
+      final rtl = head || i == 0 || textDirectionOf(s) == pw.TextDirection.rtl;
+      return pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4.5),
+        child: pw.Text(
+          s,
+          style: st(head ? 9 : 9.5, b: head || b, color: head ? _ink2 : _ink),
+          // Every cell under its (right-aligned) header; numbers line up by
+          // their last digits.
+          textAlign: pw.TextAlign.right,
+          textDirection: rtl ? pw.TextDirection.rtl : pw.TextDirection.ltr,
+        ),
+      );
+    }
+
     return pw.Table(
       columnWidths: {
         for (var i = 0; i < n; i++) i: pw.FlexColumnWidth(widths[i]),
